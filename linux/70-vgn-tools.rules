@@ -1,0 +1,5 @@
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f502|f503|f505|f506|f50a|f50b|f511|fb3d|fb3e|fb49|fb4a|fb4b|fb50|fb51|fb52|fb53|fb54|fb55|fb56|fb57|fb58|fb59", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="372e", ATTRS{idProduct}=="10ac|10ad", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3837", ATTRS{idProduct}=="4042", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="391d", ATTRS{idProduct}=="1001|1003|1004|1005|1008|100a|100b|1015|1017|1019|101b|101d|1023|1024|1025|1026|1028|102d|102e|102f|1032|1033|1034|1035|1036|1037|1038|1039|103c|103d|103e|1042|1043|1045|1048|1053|1059|1a01|1a03|1a04|1a05|1a08|1a09|1a0a|1a13|1a14|1a16|1a18|1a1a|1a20|1a21|1a22|1a23|1a25|1a29|1a2a|1a2b|1a2e|1a2f|1a30|1a31|1a32|1a33|1a35|1a36|1a37|1a3b|1a3c|1a3e|1a41|1a44|1a4a", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="9981", ATTRS{idProduct}=="6002|7002", TAG+="uaccess"

@@ -1,0 +1,81 @@
+name: vgn-tools
+arch: amd64
+platform: linux
+version: ${VGN_PACKAGE_VERSION}
+section: utils
+maintainer: VGN Tools <38838770+D4n13l3k00@users.noreply.github.com>
+description: Configure VGN mice
+license: MIT
+disable_globbing: true
+contents:
+  - src: portable/LICENSE
+    dst: /usr/share/licenses/vgn-tools/LICENSE
+    file_info:
+      mode: 0644
+  - src: portable/vgn-tools
+    dst: /usr/bin/vgn-tools
+    file_info:
+      mode: 0755
+  - src: portable/70-vgn-tools.rules
+    dst: /usr/lib/udev/rules.d/70-vgn-tools.rules
+    file_info:
+      mode: 0644
+  - src: portable/vgn-tools.desktop
+    dst: /usr/share/applications/vgn-tools.desktop
+    file_info:
+      mode: 0644
+  - src: portable/vgn-tools.png
+    dst: /usr/share/icons/hicolor/256x256/apps/vgn-tools.png
+    file_info:
+      mode: 0644
+  - dst: /usr/share/vgn-tools
+    type: dir
+  - src: deb.install
+    dst: /usr/share/vgn-tools/vgn-tools.install
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: rpm.install
+    dst: /usr/share/vgn-tools/vgn-tools.install
+    packager: rpm
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: postinstall.sh
+overrides:
+  deb:
+    depends:
+      - apt
+      - ca-certificates
+      - curl
+      - libc6 (>= ${VGN_GLIBC_VERSION})
+      - libegl1
+      - libfontconfig1
+      - libfreetype6
+      - libgcc-s1
+      - libvulkan1
+      - libwayland-client0
+      - libwayland-egl1
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - pkexec | policykit-1
+      - udev
+  rpm:
+    depends:
+      - ca-certificates
+      - curl
+      - glibc >= ${VGN_GLIBC_VERSION}
+      - libEGL.so.1()(64bit)
+      - libfontconfig.so.1()(64bit)
+      - libfreetype.so.6()(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libvulkan.so.1()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libwayland-egl.so.1()(64bit)
+      - libxcb.so.1()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - /usr/bin/pkexec
+      - /usr/bin/udevadm
+      - rpm

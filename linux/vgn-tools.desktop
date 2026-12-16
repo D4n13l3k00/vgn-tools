@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=VGN Tools
+GenericName=Mouse Configuration
+GenericName[ru]=Настройка мыши
+Comment=Configure VGN mice
+Comment[ru]=Настройка мышей VGN
+Exec=vgn-tools
+Icon=vgn-tools
+Terminal=false
+Categories=Settings;HardwareSettings;
+StartupWMClass=vgn-tools

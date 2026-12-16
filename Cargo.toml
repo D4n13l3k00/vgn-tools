@@ -1,0 +1,50 @@
+[package]
+name = "vgn-tools"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "vgn-tools"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+directories = "6"
+ed25519-dalek = { version = "3", default-features = false }
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+hex = "0.4"
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native", "linux-native-basic-udev"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+notify-rust = "4.19"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+sys-locale = "0.3"
+tempfile = "3"
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+embed-resource = "3.0"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

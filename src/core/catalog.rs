@@ -1,0 +1,132 @@
+// USB mouse collections from VGN Hub (index-t0bwHwFj). Never open keyboard or pointer collections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Product {
+    pub name: &'static str,
+    pub family: &'static str,
+    pub receiver: bool,
+}
+
+pub fn identify(vid: u16, pid: u16, page: u16, usage: u16) -> Option<Product> {
+    let (family, name, receiver) = match (vid, pid, page, usage) {
+        (0x9981, 0x6002, 0xff10, 16) => ("vgn-king", "Dragonfly King", false),
+        (0x9981, 0x7002, 0xff10, 16) => ("vgn-king", "Dragonfly King", true),
+        (0x372e, 0x10ac, 0xff10, 16) => ("vgn-king", "Dragonfly King", false),
+        (0x372e, 0x10ad, 0xff10, 16) => ("vgn-king", "Dragonfly King", true),
+        (0x3554, 0xf511, 0xff02, 2) => ("vgn-f1-pm", "F1 SE", false),
+        (0x3554, 0xfb51, 0xff02, 2) => ("vgn-f1-pm", "F1 SE", false),
+        (0x3554, 0xfb50, 0xff02, 2) => ("vgn-f1-pm", "F1 SE", true),
+        (0x3554, 0xf502, 0xff02, 2) => ("vgn-f1-pm", "Dragonfly F1", false),
+        (0x3554, 0xf50a, 0xff02, 2) => ("vgn-f1-pm", "Dragonfly F1", false),
+        (0x3554, 0xf50b, 0xff02, 2) => ("vgn-f1-pm", "Dragonfly F1", true),
+        (0x3554, 0xf503, 0xff02, 2) => ("vgn-f1-pm", "Dragonfly F1", true),
+        (0x3554, 0xf505, 0xff02, 2) => ("vgn-f1-pm", "Dragonfly F1", true),
+        (0x3554, 0xf506, 0xff02, 2) => ("vgn-f1-pm", "F1 MOBA", false),
+        (0x3554, 0xfb3d, 0xff02, 2) => ("vgn-y2", "Y2 Ultra", false),
+        (0x3554, 0xfb3e, 0xff02, 2) => ("vgn-y2", "Y2 Ultra", true),
+        (0x3554, 0xfb49, 0xff02, 2) => ("vgn-y2", "USB Receiver", true),
+        (0x3554, 0xfb4a, 0xff02, 2) => ("vgn-y2", "UFO Pro", true),
+        (0x3554, 0xfb4b, 0xff02, 2) => ("vgn-y2", "UFO Ultra", true),
+        (0x3554, 0xfb53, 0xff02, 2) => ("vgn-y2", "Y2 Master", false),
+        (0x3554, 0xfb52, 0xff02, 2) => ("vgn-y2", "Y2 Master", true),
+        (0x3554, 0xfb55, 0xff02, 2) => ("vgn-y2", "Y2 Pro Max", false),
+        (0x3554, 0xfb54, 0xff02, 2) => ("vgn-y2", "Y2 Pro Max", true),
+        (0x3554, 0xfb57, 0xff02, 2) => ("vgn-y2", "F2 Master", false),
+        (0x3554, 0xfb56, 0xff02, 2) => ("vgn-y2", "F2 Master", true),
+        (0x3554, 0xfb59, 0xff02, 2) => ("vgn-y2", "Dragonfly 3 Master", false),
+        (0x3554, 0xfb58, 0xff02, 2) => ("vgn-y2", "USB Receiver", true),
+        (0x391d, 0x1005, 0xff02, 2) => ("vgn-y2", "Dragonfly 3 Master", false),
+        (0x391d, 0x1a05, 0xff02, 2) => ("vgn-y2", "USB Receiver", true),
+        (0x391d, 0x101d, 0xff02, 2) => ("vgn-y2", "Dragonfly 3 MasterGT", false),
+        (0x391d, 0x1a1a, 0xff02, 2) => ("vgn-y2", "Dragonfly 3 MasterGT", true),
+        (0x391d, 0x1034, 0xff02, 2) => ("vgn-y2", "Dragonfly Y2 V2 MasterGT", false),
+        (0x391d, 0x1a2f, 0xff02, 2) => ("vgn-y2", "Dragonfly Y2 V2 MasterGT", true),
+        (0x391d, 0x1032, 0xff02, 2) => ("vgn-y2", "Dragonfly F2 MasterGT", false),
+        (0x391d, 0x102d, 0xff02, 2) => ("vgn-y2", "Dragonfly F2 MasterGT", true),
+        (0x391d, 0x1038, 0xff02, 2) => ("vgn-y2", "Dragonfly F1 V2 SE+", false),
+        (0x391d, 0x1a32, 0xff02, 2) => ("vgn-y2", "Dragonfly F1 V2 SE+", true),
+        (0x391d, 0x1036, 0xff02, 2) => ("vgn-y2", "Dragonfly F2 Turbo+", false),
+        (0x391d, 0x1a31, 0xff02, 2) => ("vgn-y2", "Dragonfly F2 Turbo+", true),
+        (0x391d, 0x1035, 0xff02, 2) => ("vgn-y2", "Dragonfly F2 Turbo", false),
+        (0x391d, 0x1a30, 0xff02, 2) => ("vgn-y2", "Dragonfly F2 Turbo", true),
+        (0x391d, 0x1039, 0xff02, 2) => ("vgn-y2", "Dragonfly 3 MINI SE+", true),
+        (0x391d, 0x1a33, 0xff02, 2) => ("vgn-y2", "Dragonfly 3 MINI SE+", false),
+        (0x3837, 0x4042, 0xff01, 16) => ("yongjiaxin", "Dragonfly 3 SE", false),
+        (0x391d, 0x1001, 0xff01, 16) => ("yongjiaxin", "Dragonfly 3 SE", false),
+        (0x391d, 0x1a01, 0xff01, 16) => ("yongjiaxin", "Dragonfly 3 SE", true),
+        (0x391d, 0x1003, 0xff01, 16) => ("yongjiaxin", "Dragonfly 3 Pro", false),
+        (0x391d, 0x1a03, 0xff01, 16) => ("yongjiaxin", "Dragonfly 3 Pro", true),
+        (0x391d, 0x100a, 0xff01, 16) => ("yongjiaxin", "Dragonfly Y2 V2 Pro", false),
+        (0x391d, 0x1a09, 0xff01, 16) => ("yongjiaxin", "2.4G Wireless Mouse", true),
+        (0x391d, 0x100b, 0xff01, 16) => ("yongjiaxin", "Dragonfly Y2 V2 Plus", false),
+        (0x391d, 0x1a0a, 0xff01, 16) => ("yongjiaxin", "2.4G Wireless Mouse", true),
+        (0x391d, 0x1017, 0xff01, 16) => ("yongjiaxin", "Dragonfly F1 V2 Pro", false),
+        (0x391d, 0x1a14, 0xff01, 16) => ("yongjiaxin", "2.4G Wireless Mouse", true),
+        (0x391d, 0x1019, 0xff01, 16) => ("yongjiaxin", "Dragonfly F1 V2 SE", false),
+        (0x391d, 0x1a16, 0xff01, 16) => ("yongjiaxin", "2.4G Wireless Mouse", true),
+        (0x391d, 0x1004, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly 3 Pro Max", false),
+        (0x391d, 0x1a04, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly 3 Pro Max", true),
+        (0x391d, 0x1008, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly Y2 V2 Pro Max", false),
+        (0x391d, 0x1a08, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly Y2 V2 Pro Max", true),
+        (0x391d, 0x1028, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly 3 Ultra", false),
+        (0x391d, 0x1a25, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly 3 Ultra", true),
+        (0x391d, 0x102f, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly F1 V5 Ultra", false),
+        (0x391d, 0x1a2b, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly F1 V5 Ultra", true),
+        (0x391d, 0x1015, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly F1 V2 Pro Max", false),
+        (0x391d, 0x1a13, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly F1 V2 Pro Max", true),
+        (0x391d, 0x1048, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly F2 V2 Ultra", false),
+        (0x391d, 0x1a41, 0xffff, 2) => ("vgn-ry-mouse", "Dragonfly F2 V2 Ultra", true),
+        (0x391d, 0x101b, 0xffa0, 2) => ("vgn-ldMs", "Dragonfly F1 V2 Extreme", false),
+        (0x391d, 0x1a18, 0xffa0, 2) => ("vgn-ldMs", "Dragonfly F1 V2 Extreme", true),
+        (0x391d, 0x102e, 0xffa0, 2) => ("vgn-ldMs", "Falcon3 Extreme", false),
+        (0x391d, 0x1a2a, 0xffa0, 2) => ("vgn-ldMs", "Falcon3 Extreme", true),
+        (0x391d, 0x1037, 0xffa0, 2) => ("vgn-ldMs", "Falcon3 Extreme+", false),
+        (0x391d, 0x1a29, 0xffa0, 2) => ("vgn-ldMs", "Falcon3 Extreme+", true),
+        (0x391d, 0x1025, 0xffc1, 1) => ("vgn-kc2", "Dragonfly F1 V5 Turbo", false),
+        (0x391d, 0x1a22, 0xffc1, 1) => ("vgn-kc2", "Dragonfly F1 V5 Turbo", true),
+        (0x391d, 0x1026, 0xffc1, 1) => ("vgn-kc2", "Dragonfly F1 V5 Turbo+", false),
+        (0x391d, 0x1a23, 0xffc1, 1) => ("vgn-kc2", "Dragonfly F1 V5 Turbo+", true),
+        (0x391d, 0x103c, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 MINI Turbo", false),
+        (0x391d, 0x1a35, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 MINI Turbo", true),
+        (0x391d, 0x103d, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 MINI Turbo+", false),
+        (0x391d, 0x1a36, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 MINI Turbo+", true),
+        (0x391d, 0x1023, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 Turbo", false),
+        (0x391d, 0x1a20, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 Turbo", true),
+        (0x391d, 0x1024, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 Turbo+", false),
+        (0x391d, 0x1a21, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 Turbo+", true),
+        (0x391d, 0x1042, 0xffc1, 1) => ("vgn-kc2", "Dragonfly F1 V5 Air Turbo", false),
+        (0x391d, 0x1a3b, 0xffc1, 1) => ("vgn-kc2", "Dragonfly F1 V5 Air Turbo", true),
+        (0x391d, 0x1043, 0xffc1, 1) => ("vgn-kc2", "Dragonfly F1 V5 Air Turbo+", false),
+        (0x391d, 0x1a3c, 0xffc1, 1) => ("vgn-kc2", "Dragonfly F1 V5 Air Turbo+", true),
+        (0x391d, 0x1045, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 RT+", false),
+        (0x391d, 0x1a3e, 0xffc1, 1) => ("vgn-kc2", "Dragonfly 3 RT+", true),
+        (0x391d, 0x1033, 0xff04, 1) => ("vgn-byMs", "Dragonfly F1 V2 SE+", false),
+        (0x391d, 0x1a2e, 0xff04, 1) => ("vgn-byMs", "Dragonfly F1 V2 SE+", true),
+        (0x391d, 0x103e, 0xff04, 1) => ("vgn-byMs", "Dragonfly F1 V2 Pro+", false),
+        (0x391d, 0x1a37, 0xff04, 1) => ("vgn-byMs", "Dragonfly F1 V2 Pro+", true),
+        (0x391d, 0x1053, 0xff04, 1) => ("vgn-byMs", "Dragonfly M3 SE+", false),
+        (0x391d, 0x1a44, 0xff04, 1) => ("vgn-byMs", "Dragonfly M3 SE+", true),
+        (0x391d, 0x1059, 0xff04, 1) => ("vgn-byMs", "Dragonfly 3 Plus", false),
+        (0x391d, 0x1a4a, 0xff04, 1) => ("vgn-byMs", "Dragonfly 3 Plus", true),
+        _ => return None,
+    };
+    Some(Product {
+        family,
+        name,
+        receiver,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ignores_other_collections_on_the_same_receiver() {
+        assert_eq!(
+            identify(0x3554, 0xfb49, 0xff02, 2).unwrap().family,
+            "vgn-y2"
+        );
+        assert!(identify(0x3554, 0xfb49, 1, 2).is_none());
+        assert!(identify(0x3554, 0xfb49, 0xff02, 1).is_none());
+        assert!(identify(0x3554, 0xffff, 0xff02, 2).is_none());
+    }
+}
