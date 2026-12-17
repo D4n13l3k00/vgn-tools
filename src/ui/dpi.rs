@@ -216,6 +216,23 @@ impl Hub {
 
 impl Hub {
     pub(super) fn choose(&mut self, key: Key, value: i32, cx: &mut Context<Self>) -> Result<()> {
+        if let Some(s) = self.settings.osd.setting(key) {
+            ensure!(
+                s.accepts(value),
+                tf!(
+                    "Введите число от {} до {}",
+                    "Enter a number from {} to {}",
+                    s.min,
+                    s.max
+                )
+            );
+            if s.value != value {
+                self.settings
+                    .change_osd(osd::OptionChange::Value(key, value))?;
+            }
+            self.edit = None;
+            return Ok(());
+        }
         let changes = setting_changes(self.state()?, key, value, self.split_axes)?;
         self.edit = None;
         if changes.is_empty() {
@@ -232,8 +249,10 @@ impl Hub {
         let Some((key, bounds)) = self.drag else {
             return;
         };
-        let Ok(s) = self.setting(key) else { return };
-        let value = at_position(s, (x - bounds.origin.x) / bounds.size.width);
+        let Ok(s) = self.control_setting(key) else {
+            return;
+        };
+        let value = at_position(&s, (x - bounds.origin.x) / bounds.size.width);
         if self
             .edit
             .as_ref()

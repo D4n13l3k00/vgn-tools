@@ -3,6 +3,7 @@ mod dashboard;
 mod motion;
 mod palette;
 mod preferences;
+pub(crate) mod quick;
 mod releases;
 use super::settings::{accent, mix};
 use super::*;
@@ -37,11 +38,48 @@ fn column() -> Div {
 }
 fn panel() -> Div {
     column()
+        .gap_2()
         .rounded_lg()
         .bg(rgb(PANEL))
         .p(px(GUTTER))
         .flex_shrink_0()
 }
+// The canvas travels with the body; the clip starts at the fixed section title.
+fn section_edge() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |body, _, window, _| {
+            let mut edge = window.content_mask().bounds;
+            let scrolled = edge.origin.y - body.origin.y;
+            if scrolled <= px(0.) {
+                return;
+            }
+            edge.size.height = scrolled.min(px(24.));
+            let color = rgb(BG);
+            let mut header = edge;
+            header.origin.y -= edge.size.height;
+            window.paint_drop_shadows(
+                header,
+                Default::default(),
+                &[
+                    gpui::BoxShadow::new(px(0.), px(0.), color.opacity(0.65).into())
+                        .blur_radius(edge.size.height * 0.8),
+                ],
+            );
+            window.paint_quad(gpui::fill(
+                edge,
+                gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(color, 0.),
+                    gpui::linear_color_stop(color.opacity(0.), 1.),
+                ),
+            ));
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 fn note(text: impl Into<SharedString>) -> Div {
     div().text_sm().text_color(rgb(MUTED)).child(text.into())
 }
@@ -130,6 +168,8 @@ fn label(key: Key) -> SharedString {
 }
 fn value(key: Key, v: i32) -> String {
     match key {
+        osd::OPACITY | osd::BACKGROUND | osd::SCALE => format!("{v}%"),
+        osd::DURATION => tf!("{} мс", "{} ms", v),
         Key::Profile | Key::ActiveDpi => format!("{}", v + 1),
         Key::Extra("Цвет подсветки приёмника") | Key::Color(_) => {
             format!("#{v:06X}")
@@ -243,6 +283,10 @@ impl Hub {
             return controls::rates(s, cx);
         }
         let caption = match key {
+            osd::OPACITY => t!("Весь индикатор", "Entire indicator").into(),
+            osd::BACKGROUND => t!("Фон", "Background").into(),
+            osd::DURATION => t!("Длительность", "Duration").into(),
+            osd::SCALE => t!("Размер индикатора", "Indicator size").into(),
             Key::DpiX(i)
                 if !self.split_axes
                     && self
@@ -952,10 +996,7 @@ impl Hub {
     }
 
     fn surface(&self, cx: &Context<Self>) -> Div {
-        // A wake can restore just the charge or replace the receiver with a mouse.
-        // Neither percentage changes nor ordinary settings reads restart the reveal.
         let ready = self.state.is_some() && !self.waiting_for_mouse();
-        let reveal = usize::from(ready) * 2 + usize::from(self.has_page(Page::Battery));
         let mut side = column()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
@@ -967,17 +1008,12 @@ impl Hub {
                 self.device_card()
                     .min_h(px(78.))
                     .flex_shrink_0()
-                    .with_animation(("mouse-info", reveal), transition(320), |card, t| {
+                    .with_animation("mouse-info", transition(320), |card, t| {
                         card.relative().left(px(-10. * (1. - t))).opacity(t)
                     }),
             )
             .child(div().h(px(1.)).bg(rgb(BUTTON)).my_1());
-        let mut nav = column()
-            .gap_1()
-            .id("navigation")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
+        let mut nav = column().gap_1();
         let mut indicator = None;
         for (i, page) in Page::ALL
             .into_iter()
@@ -1056,11 +1092,20 @@ impl Hub {
                     ),
             );
         }
-        side = side.child(nav.with_animation(
-            ("mouse-pages", reveal),
-            transition(300),
-            |nav, t| nav.relative().top(px(8. * (1. - t))).opacity(0.2 + 0.8 * t),
-        ));
+        side = side.child(
+            motion::Scroll {
+                viewport: column().id("navigation").flex_1().min_h_0(),
+                body: nav,
+            }
+            .with_animation("mouse-pages", transition(300), |mut nav, t| {
+                nav.viewport = nav
+                    .viewport
+                    .relative()
+                    .top(px(8. * (1. - t)))
+                    .opacity(0.2 + 0.8 * t);
+                nav
+            }),
+        );
         if let Err(e) = &self.tray {
             side = side.child(note(tf!(
                 "Трей недоступен: {e}",
@@ -1111,6 +1156,9 @@ impl Hub {
                         )
                     }),
             );
+        if self.page == Page::App {
+            main = main.child(self.settings_tabs(cx));
+        }
         if self.devices.len() > 1 {
             main = main.child(
                 row()
@@ -1126,28 +1174,29 @@ impl Hub {
                     })),
             );
         }
-        main = main.child(
-            column()
+        main = main.child(motion::Scroll {
+            viewport: column()
                 .id(SharedString::from(format!(
-                    "scroll{:?}-{}-{}",
+                    "scroll{:?}-{:?}-{}-{}",
                     self.page,
+                    self.settings_tab,
                     self.selected,
                     self.pending.is_empty(),
                 )))
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .child(
-                    self.content(cx)
-                        .flex_shrink_0()
-                        .mb(px(GUTTER))
-                        .with_animation(
-                            ("enter", usize::from(ready && self.page == Page::Device)),
-                            transition(250),
-                            |body, t| body.opacity(0.18 + 0.82 * t).mt(px(12. * (1. - t))),
-                        ),
-                ),
-        );
+                .mt(px(-12.)),
+            body: div()
+                .relative()
+                .pt(px(12.))
+                .pb(px(GUTTER))
+                .child(self.content(cx).with_animation(
+                    ("enter", usize::from(ready && self.page == Page::Device)),
+                    transition(250),
+                    |body, t| body.opacity(0.18 + 0.82 * t).mt(px(12. * (1. - t))),
+                ))
+                .child(section_edge()),
+        });
         div()
             .size_full()
             .flex()
@@ -1162,7 +1211,7 @@ impl Render for Hub {
         let closing = self.update_dialog.exit_progress(window, cx);
         self.window_icon.sync(window, accent());
         self.power.track_dpi(
-            self.page == Page::Dpi
+            (self.page == Page::Dpi || self.settings.osd.enabled || self.quick_open)
                 && self
                     .state
                     .as_ref()

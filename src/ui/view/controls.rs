@@ -216,7 +216,7 @@ fn order_button(
 }
 
 impl Hub {
-    fn slider(&self, s: &Setting, cx: &Context<Self>) -> Div {
+    pub(super) fn slider(&self, s: &Setting, cx: &Context<Self>) -> Div {
         let key = s.key;
         let (min, max) = dpi::limits(s);
         let mut group = column().gap_1().child(self.field(s, cx));

@@ -1,6 +1,14 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SettingsTab {
+    Interface,
+    Startup,
+    Indicator,
+    Updates,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Page {
     Dpi,
     Sensor,
@@ -64,7 +72,7 @@ impl Hub {
             self.page = Page::Dpi;
             return;
         };
-        if !self.page.available(state) {
+        if !self.has_page(self.page) {
             self.page = Page::ALL
                 .into_iter()
                 .find(|p| p.available(state))
@@ -80,6 +88,7 @@ impl Hub {
 
     pub(super) fn has_page(&self, page: Page) -> bool {
         page == Page::App
+            || (page == Page::Battery && self.state.is_some() && self.power.has_battery)
             || self
                 .state
                 .as_ref()

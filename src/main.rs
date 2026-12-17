@@ -26,10 +26,16 @@ static ICON: std::sync::LazyLock<image::RgbaImage> = std::sync::LazyLock::new(||
 
 thread_local! {
     static OPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MAIN_WINDOW: std::cell::Cell<Option<gpui::WindowId>> = const { std::cell::Cell::new(None) };
 }
 
 fn show(cx: &mut App, hub: Entity<Hub>) {
-    if let Some(window) = cx.windows().first() {
+    ui::close_quick(cx);
+    if let Some(window) = cx
+        .windows()
+        .into_iter()
+        .find(|w| w.downcast::<Hub>().is_some())
+    {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         cx.activate(true);
         return;
@@ -61,6 +67,7 @@ fn show(cx: &mut App, hub: Entity<Hub>) {
                 false
             });
         }
+        MAIN_WINDOW.set(Some(window.window_handle().window_id()));
         OPENING.set(false);
         hub
     });
@@ -102,12 +109,34 @@ fn main() -> anyhow::Result<()> {
             }
             cx.on_window_closed({
                 let hub = hub.clone();
-                move |cx, _| hub.update(cx, |hub, cx| hub.window_closed(cx))
+                move |cx, id| {
+                    if MAIN_WINDOW.get() == Some(id) {
+                        MAIN_WINDOW.set(None);
+                        hub.update(cx, |hub, cx| hub.window_closed(cx));
+                    }
+                }
             })
             .detach();
             cx.spawn(async move |cx| {
+                #[cfg(target_os = "linux")]
+                let mut last_click = None;
                 while let Ok(event) = rx.recv().await {
                     cx.update(|cx| match event {
+                        tray::Event::Click(x, y) => {
+                            #[cfg(target_os = "linux")]
+                            {
+                                let now = std::time::Instant::now();
+                                if last_click
+                                    .take()
+                                    .is_some_and(|then| now.duration_since(then).as_millis() < 350)
+                                {
+                                    show(cx, hub.clone());
+                                    return;
+                                }
+                                last_click = Some(now);
+                            }
+                            ui::quick_click(cx, hub.clone(), x, y);
+                        }
                         tray::Event::Quit => {
                             hub.update(cx, |hub, cx| hub.request_quit(cx));
                             show(cx, hub.clone());

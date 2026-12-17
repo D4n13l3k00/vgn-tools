@@ -2,6 +2,116 @@ use super::*;
 use gpui::{App, RenderOnce};
 use std::time::Instant;
 
+#[derive(gpui::IntoElement)]
+pub(super) struct Scroll {
+    pub viewport: Stateful<Div>,
+    pub body: Div,
+}
+
+struct Glide {
+    start: Instant,
+    from: gpui::Pixels,
+    to: gpui::Pixels,
+}
+
+impl Glide {
+    fn at(&self, now: Instant) -> gpui::Pixels {
+        let t = (now.duration_since(self.start).as_secs_f32() / 0.18).min(1.);
+        self.to + (self.from - self.to) * (1. - t).powi(3)
+    }
+
+    fn target(&self, current: gpui::Pixels, delta: gpui::Pixels) -> gpui::Pixels {
+        // Reverse from the visible position, not from a queued destination.
+        if (self.to > current) == (delta > px(0.)) {
+            self.to + delta
+        } else {
+            current + delta
+        }
+    }
+}
+
+#[derive(Default)]
+struct ScrollState {
+    handle: gpui::ScrollHandle,
+    glide: Option<Glide>,
+}
+
+impl RenderOnce for Scroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = gpui::Element::id(&self.viewport).unwrap();
+        let state = window.with_element_namespace("wheel", |w| {
+            w.use_keyed_state(key, cx, |_, _| ScrollState::default())
+        });
+        let handle = state.update(cx, |s, cx| {
+            if let Some(glide) = &s.glide {
+                let end = glide.to.max(-s.handle.max_offset().y);
+                let y = glide.at(Instant::now()).max(-s.handle.max_offset().y);
+                let done = cx.reduce_motion() || (end - y).abs() < px(0.25);
+                s.handle
+                    .set_offset(gpui::point(px(0.), if done { end } else { y }));
+                if done {
+                    s.glide = None;
+                } else {
+                    window.request_animation_frame();
+                }
+            }
+            s.handle.clone()
+        });
+        self.viewport
+            .overflow_y_scroll()
+            .track_scroll(&handle)
+            .child(
+                self.body
+                    .flex_shrink_0()
+                    .on_scroll(move |event, window, cx| {
+                        // Leave continuous gestures and their inertia to the platform.
+                        if event.delta.precise() || cx.reduce_motion() {
+                            state.update(cx, |s, _| s.glide = None);
+                            return;
+                        }
+                        let delta = event.delta.pixel_delta(window.line_height()).y;
+                        if delta == px(0.) {
+                            return;
+                        }
+                        state.update(cx, |s, cx| {
+                            let from = s.handle.offset().y;
+                            let to = s
+                                .glide
+                                .as_ref()
+                                .map_or(from + delta, |g| g.target(from, delta))
+                                .clamp(-s.handle.max_offset().y, px(0.));
+                            if from != to {
+                                s.glide = Some(Glide {
+                                    start: Instant::now(),
+                                    from,
+                                    to,
+                                });
+                                cx.stop_propagation();
+                                cx.notify();
+                            } else {
+                                s.glide = None;
+                            }
+                        });
+                    }),
+            )
+    }
+}
+
+#[test]
+fn wheel_accumulates_but_reverses_immediately() {
+    let start = Instant::now();
+    let g = Glide {
+        start,
+        from: px(0.),
+        to: px(-80.),
+    };
+    let y = g.at(start + Duration::from_millis(45));
+    assert!(g.to < y && y < g.from);
+    assert_eq!(g.target(y, px(-80.)), px(-160.));
+    assert_eq!(g.target(y, px(30.)), y + px(30.));
+    assert_eq!(g.at(start + Duration::from_millis(250)), g.to);
+}
+
 // Draw behind the content so a hover never replaces a selection or a color sample.
 #[derive(gpui::IntoElement)]
 pub(super) struct Hover {

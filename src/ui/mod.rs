@@ -4,10 +4,12 @@ mod dpi;
 pub(crate) mod icons;
 mod keys;
 mod navigation;
+mod osd;
 mod power;
 mod settings;
 mod updates;
 mod view;
+pub(crate) use view::quick::{close_quick, quick_click};
 
 use crate::{
     core::{
@@ -38,10 +40,16 @@ enum Action {
     CloseUpdates,
     Finish(&'static str),
     Startup,
+    SettingsTab(navigation::SettingsTab),
+    Language(crate::i18n::Language),
     CloseToTray(bool),
+    QuickPanel(bool),
+    Osd(osd::OptionChange),
+    PreviewOsd,
     AutomaticUpdates,
     Accent(u32),
     Percentage,
+    Recalculate,
     Alerts,
     Threshold(i8),
     AddThreshold,
@@ -98,7 +106,9 @@ struct Edit {
 pub struct Hub {
     pub focus: FocusHandle,
     tray: Result<Tray>,
+    quick_open: bool,
     window_icon: crate::desktop::icon::WindowIcon,
+    screens: Vec<crate::desktop::overlay::Screen>,
     power: power::Power,
     settings: Settings,
     updates: Updates,
@@ -109,6 +119,7 @@ pub struct Hub {
     state: Option<State>,
     finish: Option<&'static str>,
     page: Page,
+    settings_tab: navigation::SettingsTab,
     hovered_page: Option<Page>,
     preview_hovered: bool,
     refresh_click: u64,
@@ -132,6 +143,16 @@ pub struct Hub {
 }
 
 impl Hub {
+    fn refresh_preferences(&mut self, cx: &Context<Self>) {
+        match self.settings_tab {
+            navigation::SettingsTab::Startup => self.settings.refresh_startup(),
+            navigation::SettingsTab::Indicator => {
+                self.screens = crate::desktop::overlay::screens(cx)
+            }
+            _ => {}
+        }
+    }
+
     pub fn has_tray(&self) -> bool {
         self.tray.is_ok()
     }
@@ -145,7 +166,9 @@ impl Hub {
             settings,
             focus: cx.focus_handle(),
             tray: crate::desktop::tray::install(tx, settings::accent()),
+            quick_open: false,
             window_icon: Default::default(),
+            screens: Vec::new(),
             power: power::Power::load(),
             updates: Updates::Idle,
             update_dialog: UpdateDialog::Closed,
@@ -155,6 +178,7 @@ impl Hub {
             state: None,
             finish: None,
             page: Page::Dpi,
+            settings_tab: navigation::SettingsTab::Interface,
             hovered_page: None,
             preview_hovered: false,
             refresh_click: 0,
@@ -208,7 +232,8 @@ impl Hub {
         if matches!(self.update_dialog, UpdateDialog::Closing(_)) {
             self.update_dialog = UpdateDialog::Closed;
         }
-        self.power.track_dpi(false);
+        self.power.track_dpi(self.track_osd());
+        self.screens.clear();
         self.stop_capture();
         self.hovered_page = None;
         self.preview_hovered = false;
@@ -260,6 +285,10 @@ impl Hub {
             .and_then(|s| s.setting(Key::Profile))
             .map(|s| s.value);
         let writing = !changes.is_empty();
+        let switched = match changes.as_slice() {
+            [Change::Set(key @ (Key::ActiveDpi | Key::Profile), value)] => Some((*key, *value)),
+            _ => None,
+        };
         self.cancel();
         self.power.stop();
         self.busy = true;
@@ -328,12 +357,18 @@ impl Hub {
                                     hub.page = Page::Dpi;
                                 }
                                 hub.state = Some(state);
+                                if let Some((key, target)) = switched
+                                    && hub.setting(key).is_ok_and(|s| s.value == target)
+                                {
+                                    hub.show_osd(key, false, cx);
+                                }
                             }
                             Some(Err(e)) => hub.fail(e),
                             None => {}
                         }
                     }
                 }
+                hub.refresh_sample();
                 hub.show_power(cx);
                 hub.schedule_power(cx);
                 hub.finish_quit(cx);
@@ -353,6 +388,14 @@ impl Hub {
         self.state()?
             .setting(key)
             .context(t!("Настройка недоступна", "Setting unavailable"))
+    }
+
+    fn control_setting(&self, key: Key) -> Result<std::borrow::Cow<'_, Setting>> {
+        use std::borrow::Cow;
+        match self.settings.osd.setting(key) {
+            Some(local) => Ok(Cow::Owned(local)),
+            None => self.setting(key).map(Cow::Borrowed),
+        }
     }
     fn stage(&mut self, changes: Vec<Change>) -> Result<()> {
         for change in &changes {
@@ -458,7 +501,20 @@ impl Hub {
                 self.scan(cx);
             }
             Startup => self.settings.toggle_startup()?,
+            Language(language) => {
+                self.settings.set_language(language)?;
+                if let Ok(tray) = &self.tray {
+                    tray.localize();
+                }
+                self.show_power(cx);
+            }
             CloseToTray(enabled) => self.settings.set_close_to_tray(enabled)?,
+            QuickPanel(enabled) => self.settings.set_quick_panel(enabled)?,
+            Osd(change) => {
+                self.edit = None;
+                self.settings.change_osd(change)?;
+            }
+            PreviewOsd => self.show_osd(Key::ActiveDpi, true, cx),
             AutomaticUpdates => {
                 self.settings.toggle_updates()?;
                 if self.settings.auto_update {
@@ -477,7 +533,7 @@ impl Hub {
                 unreachable!()
             }
             Finish(name) => self.finish = Some(name),
-            Percentage | Alerts | AddThreshold | DropThreshold(_) => {
+            Percentage | Recalculate | Alerts | AddThreshold | DropThreshold(_) => {
                 self.configure_power(action, cx)?
             }
             Threshold(delta) => {
@@ -494,6 +550,11 @@ impl Hub {
                 self.cancel();
                 self.request(false, Vec::new(), cx);
             }
+            SettingsTab(tab) => {
+                self.cancel();
+                self.settings_tab = tab;
+                self.refresh_preferences(cx);
+            }
             Page(page) => {
                 ensure!(
                     self.has_page(page),
@@ -502,7 +563,7 @@ impl Hub {
                 self.cancel();
                 self.page = page;
                 if page == navigation::Page::App {
-                    self.settings.refresh_startup();
+                    self.refresh_preferences(cx);
                 }
                 self.preview_hovered = false;
                 self.refresh_files()?;
@@ -519,7 +580,7 @@ impl Hub {
                 let value = if key == APP_ACCENT {
                     self.settings.accent as i32
                 } else {
-                    self.setting(key)?.value
+                    self.control_setting(key)?.value
                 };
                 self.edit = Some(self::Edit {
                     key,
@@ -538,7 +599,7 @@ impl Hub {
                 }
             }
             Step(key, delta) => {
-                let s = self.setting(key)?;
+                let s = self.control_setting(key)?;
                 let value = self
                     .edit
                     .as_ref()

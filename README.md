@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/version-1.1.0-blue" alt="Версия 1.1.0"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/version-1.2.0-blue" alt="Версия 1.2.0"></a>
   <a href="https://github.com/D4n13l3k00/vgn-tools/actions/workflows/ci.yml"><img src="https://github.com/D4n13l3k00/vgn-tools/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Linux-x86__64-FCC624" alt="Linux x86_64">

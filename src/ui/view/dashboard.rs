@@ -77,8 +77,8 @@ impl Hub {
         let Some(s) = self.state.as_ref() else {
             return note(t!("Нет данных", "No data"));
         };
-        let Some(n) = s.battery else {
-            return note(t!("Заряд неизвестен", "Battery level unknown"));
+        let Some(n) = self.power.shown else {
+            return note(t!("Нет связи", "Offline"));
         };
         let color = if s.charging {
             0x6beaff
@@ -99,7 +99,6 @@ impl Hub {
                     id,
                     gpui::SpringAnimation::new(gpui::SpringConfig::new(210., 29., 1.))
                         .to(n as f32 / 100.)
-                        .from(0.)
                         .with_epsilon(0.002),
                     |fill, t| fill.w(relative(t.clamp(0., 1.))),
                 ),
@@ -203,14 +202,19 @@ impl Hub {
                     .when(self.tray.is_ok(), |p| {
                         p.child(switch("percent", t!("Процент заряда на значке в трее", "Show battery percentage on tray icon"), prefs.percentage, Action::Percentage))
                     })
-                    .child(switch("alerts", t!("Уведомления о низком заряде", "Low battery alerts"), prefs.notifications, Action::Alerts))
+                    .when(self.devices.get(self.selected).is_some_and(|d| matches!(d.product.family,"vgn-f1-pm"|"vgn-y2")), |p| {
+                        p.child(column().gap_1()
+                            .child(switch("recalculate",t!("Рассчитывать заряд как в VGN VHUB","Estimate battery level like VGN VHUB"),prefs.recalculate,Action::Recalculate))
+                            .child(note(t!("Учитывать напряжение и сглаживать скачки. Выключите, чтобы видеть процент от мыши.","Use voltage when available and smooth sudden changes. Turn off to show the mouse’s own reading."))))
+                    })
+                    .child(column().gap_1().child(switch("alerts", t!("Уведомления о низком заряде", "Low battery alerts"), prefs.notifications, Action::Alerts))
                     .child(note(t!(
                         "Заряд обновляется и в трее. Если мышь спит, процент появится, когда она проснётся.",
                         "Battery monitoring continues in the tray. If the mouse is asleep, the percentage returns when it wakes."
-                    ))),
+                    )))),
             )
             .child(
-                panel().child(title(t!("Когда предупредить", "Alert thresholds")))
+                panel().child(column().gap_1().child(title(t!("Когда предупредить", "Alert thresholds")))
                     .child(note(if prefs.thresholds.is_empty() {
                         t!("Добавьте порог от 1 до 99%.", "Add a threshold from 1 to 99%.")
                     } else {
@@ -218,7 +222,7 @@ impl Hub {
                             "На каждом пороге придёт одно уведомление. Чтобы удалить порог, нажмите на него.",
                             "You’ll get one alert at each threshold. Click a threshold to remove it."
                         )
-                    }))
+                    })))
                     .child(list)
                     .child(row().flex_wrap()
                         .child(button(cx, "minus10", "−10", false, Action::Threshold(-10)))

@@ -37,8 +37,11 @@ fn readable(color: u32) -> u32 {
 #[serde(default)]
 pub(super) struct Settings {
     pub accent: u32,
+    pub language: crate::i18n::Language,
     pub auto_update: bool,
     pub close_to_tray: bool,
+    pub quick_panel: bool,
+    pub osd: osd::Options,
     #[serde(skip)]
     pub startup: bool,
     #[serde(skip)]
@@ -49,8 +52,11 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             accent: DEFAULT_ACCENT,
+            language: Default::default(),
             auto_update: true,
             close_to_tray: true,
+            quick_panel: true,
+            osd: Default::default(),
             startup: false,
             warning: None,
         }
@@ -82,6 +88,7 @@ impl Settings {
                 ..Self::default()
             });
         ACCENT.set(readable(settings.accent));
+        settings.language.apply();
         settings
     }
 
@@ -106,8 +113,22 @@ impl Settings {
         Ok(())
     }
 
+    pub fn set_language(&mut self, language: crate::i18n::Language) -> Result<()> {
+        self.update(|s| s.language = language)?;
+        language.apply();
+        Ok(())
+    }
+
     pub fn set_accent(&mut self, color: u32) -> Result<()> {
         self.update(|s| s.accent = color)
+    }
+
+    pub fn set_quick_panel(&mut self, enabled: bool) -> Result<()> {
+        self.update(|s| s.quick_panel = enabled)
+    }
+
+    pub fn change_osd(&mut self, change: osd::OptionChange) -> Result<()> {
+        self.update(|s| s.osd.apply(change))
     }
 
     pub fn set_close_to_tray(&mut self, enabled: bool) -> Result<()> {
@@ -147,15 +168,24 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let prefs = Settings {
             accent: 0x003366,
+            language: crate::i18n::Language::En,
             auto_update: false,
             close_to_tray: false,
+            quick_panel: false,
+            osd: osd::Options {
+                monitor: "second".into(),
+                ..Default::default()
+            },
             startup: true,
             warning: None,
         };
         prefs.save(dir.path())?;
         let saved = Settings::read(dir.path())?;
         assert_eq!(saved.accent, 0x003366);
+        assert!(saved.language == crate::i18n::Language::En);
+        assert!(!saved.quick_panel);
         assert!(!saved.auto_update && !saved.startup && !saved.close_to_tray);
+        assert_eq!(saved.osd.monitor, "second");
         assert_ne!(readable(saved.accent), saved.accent);
         assert_eq!(readable(DEFAULT_ACCENT), DEFAULT_ACCENT);
         Ok(())

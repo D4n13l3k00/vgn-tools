@@ -10,7 +10,7 @@ const ACTIVE: Duration = Duration::from_secs(30);
 pub type Sample = (Option<u8>, bool);
 
 pub enum Update {
-    Battery(Sample),
+    Battery(Sample, Option<u16>),
     Dpi(u8),
 }
 
@@ -32,7 +32,7 @@ fn interval(receiver: bool, level: Option<u8>) -> Duration {
 enum Action {
     Wait,
     Query { battery: bool, dpi: bool },
-    Update(Sample),
+    Update(Sample, Option<u16>),
 }
 
 fn on_report(last: Sample, report: &[u8]) -> Action {
@@ -41,8 +41,11 @@ fn on_report(last: Sample, report: &[u8]) -> Action {
             battery: battery || last.0.is_none(),
             dpi,
         },
-        Some(Event::Sample(level, charging)) if (level, charging) != last => {
-            Action::Update((level, charging))
+        Some(Event::Sample(level, charging)) if level.is_some() || (level, charging) != last => {
+            Action::Update(
+                (level, charging),
+                level.and_then(|_| jm::voltage(&report[1..])),
+            )
         }
         Some(Event::Online) if last.0.is_none() => Action::Query {
             battery: true,
@@ -84,6 +87,13 @@ fn monitor(
     } else {
         None
     };
+    let interval = |receiver, level: Option<u8>| {
+        if link.is_some() && level.is_some() {
+            Duration::from_secs(5)
+        } else {
+            interval(receiver, level)
+        }
+    };
     let mut power_at = Instant::now() + interval(receiver, last.0);
     let mut dpi_at = None;
     let mut active = None;
@@ -116,9 +126,9 @@ fn monitor(
             }
             continue;
         };
-        let next = match action {
+        let (next, mv) = match action {
             Action::Wait => continue,
-            Action::Update(value) => value,
+            Action::Update(value, mv) => (value, mv),
             Action::Query { battery, dpi } => {
                 let guard = io.lock().unwrap();
                 if tx.is_closed() {
@@ -132,10 +142,12 @@ fn monitor(
                     opened = fresh;
                     &opened
                 };
-                let sample = if battery {
-                    source.power().unwrap_or((None, false))
+                let (sample, mv) = if !battery {
+                    (last, None)
+                } else if link.is_some() {
+                    jm::read_power(source).unwrap_or(((None, false), None))
                 } else {
-                    last
+                    (source.power().unwrap_or((None, false)), None)
                 };
                 let level = if dpi && (!receiver || sample.0.is_some()) {
                     source.active_dpi().ok()
@@ -157,11 +169,11 @@ fn monitor(
                 if !battery {
                     continue;
                 }
-                sample
+                (sample, mv)
             }
         };
-        if last != next {
-            if tx.send_blocking(Update::Battery(next)).is_err() {
+        if last != next || (link.is_some() && next.0.is_some()) {
+            if tx.send_blocking(Update::Battery(next, mv)).is_err() {
                 return;
             }
             last = next;
@@ -181,7 +193,7 @@ mod tests {
         let online = &[8, 3, 0, 0, 0, 1, 1];
         assert!(matches!(
             on_report(awake, &[8, 3, 0, 0, 0, 1, 0]),
-            Action::Update((None, false))
+            Action::Update((None, false), None)
         ));
         assert!(matches!(
             on_report(asleep, online),
@@ -192,7 +204,19 @@ mod tests {
         ));
         assert!(matches!(
             on_report(asleep, &[8, 4, 0, 0, 0, 2, 65, 0]),
-            Action::Update((Some(65), false))
+            Action::Update((Some(65), false), None)
+        ));
+        assert!(matches!(
+            on_report(awake, &[8, 4, 0, 0, 0, 4, 65, 0, 0x0f, 0xc0]),
+            Action::Update((Some(65), false), Some(4032))
+        ));
+        assert!(matches!(
+            on_report(awake, &[8, 4, 0, 0, 0, 2, 95, 0, 15, 248]),
+            Action::Update((Some(95), false), Some(4088))
+        ));
+        assert!(matches!(
+            on_report(awake, &[8, 4, 0, 0, 0, 4, 65, 0, 0xff, 0xff]),
+            Action::Update((Some(65), false), None)
         ));
         assert!(matches!(on_report(awake, online), Action::Wait));
     }

@@ -12,6 +12,7 @@ const APP_NAME: &str = "VGN Tools";
 pub struct Preferences {
     pub percentage: bool,
     pub notifications: bool,
+    pub recalculate: bool,
     pub thresholds: BTreeSet<u8>,
 }
 
@@ -20,6 +21,7 @@ impl Default for Preferences {
         Self {
             percentage: true,
             notifications: true,
+            recalculate: true,
             thresholds: [5, 10, 20].into(),
         }
     }

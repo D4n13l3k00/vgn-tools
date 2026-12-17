@@ -6,6 +6,7 @@ use tray_icon::{
 };
 
 pub enum Event {
+    Click(f32, f32),
     Show,
     Refresh,
     Quit,
@@ -14,9 +15,20 @@ pub enum Event {
 pub struct Tray {
     icon: TrayIcon,
     status: MenuItem,
+    show: MenuItem,
+    refresh: MenuItem,
+    quit: MenuItem,
 }
 
 impl Tray {
+    pub fn localize(&self) {
+        self.show
+            .set_text(t!("Открыть VGN Tools", "Open VGN Tools"));
+        self.refresh
+            .set_text(t!("Обновить устройства", "Refresh devices"));
+        self.quit.set_text(t!("Выход", "Quit"));
+    }
+
     pub fn update(
         &self,
         name: &str,
@@ -102,19 +114,9 @@ fn digits(level: u8, charging: bool, low: bool, accent: u32) -> Vec<u8> {
 
 pub fn install(tx: Sender<Event>, accent: u32) -> Result<Tray> {
     let status = MenuItem::new("VGN Tools", false, None);
-    let show = MenuItem::with_id(
-        "show",
-        t!("Открыть VGN Tools", "Open VGN Tools"),
-        true,
-        None,
-    );
-    let refresh = MenuItem::with_id(
-        "refresh",
-        t!("Обновить устройства", "Refresh devices"),
-        true,
-        None,
-    );
-    let quit = MenuItem::with_id("quit", t!("Выход", "Quit"), true, None);
+    let show = MenuItem::with_id("show", "", true, None);
+    let refresh = MenuItem::with_id("refresh", "", true, None);
+    let quit = MenuItem::with_id("quit", "", true, None);
     let menu = Menu::with_items(&[&status, &show, &refresh, &quit])?;
     let icon = TrayIconBuilder::new()
         .with_tooltip("VGN Tools")
@@ -131,19 +133,42 @@ pub fn install(tx: Sender<Event>, accent: u32) -> Result<Tray> {
             _ => return,
         });
     })));
+    // Windows sends Down, Up, DoubleClick, Up. Don't reopen the panel on the final Up.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let double = AtomicBool::new(false);
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-        if matches!(
-            event,
+        let action = match event {
+            TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                double.store(true, Ordering::Relaxed);
+                Event::Show
+            }
             TrayIconEvent::Click {
                 button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
+                button_state,
+                position,
                 ..
+            } => {
+                if double.swap(false, Ordering::Relaxed) || button_state != MouseButtonState::Up {
+                    return;
+                }
+                Event::Click(position.x as f32, position.y as f32)
             }
-        ) {
-            let _ = tx.try_send(Event::Show);
-        }
+            _ => return,
+        };
+        let _ = tx.try_send(action);
     }));
-    Ok(Tray { icon, status })
+    let tray = Tray {
+        icon,
+        status,
+        show,
+        refresh,
+        quit,
+    };
+    tray.localize();
+    Ok(tray)
 }
 
 fn logo(accent: u32) -> Result<Icon> {

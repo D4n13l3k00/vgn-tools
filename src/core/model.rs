@@ -124,7 +124,7 @@ pub(crate) fn model_label(name: &str) -> &str {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Setting {
     pub key: Key,
     pub value: i32,
@@ -280,6 +280,7 @@ pub struct Stroke {
 #[derive(Default, Debug)]
 pub struct State {
     pub battery: Option<u8>,
+    pub millivolts: Option<u16>,
     pub charging: bool,
     pub firmware: String,
     pub model: String,

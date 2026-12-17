@@ -792,18 +792,33 @@ pub fn active_dpi(link: &Link) -> Result<u8> {
 }
 
 pub fn power(link: &Link) -> Result<(Option<u8>, bool)> {
+    Ok(read_power(link)?.0)
+}
+
+pub(in crate::core) fn read_power(
+    link: &Link,
+) -> Result<(crate::core::watch::Sample, Option<u16>)> {
     let wire = Wire(link);
     if link.receiver && !wire.online()? {
-        return Ok((None, false));
+        return Ok(((None, false), None));
     }
     battery(&wire)
 }
 
-fn battery(wire: &Wire<'_>) -> Result<(Option<u8>, bool)> {
+pub(in crate::core) fn voltage(reply: &[u8]) -> Option<u16> {
+    let mv = u16::from_be_bytes(reply.get(7..9)?.try_into().ok()?);
+    // F2 Ultra+ reports a two-byte payload but still appends the cell voltage.
+    (2500..=4500).contains(&mv).then_some(mv)
+}
+
+fn battery(wire: &Wire<'_>) -> Result<(crate::core::watch::Sample, Option<u16>)> {
     let reply = wire.optional_query(BATTERY, 7)?;
     Ok((
-        reply.as_ref().map(|r| r[5]).filter(|&level| level <= 100),
-        reply.is_some_and(|r| r[6] == 1),
+        (
+            reply.as_ref().map(|r| r[5]).filter(|&level| level <= 100),
+            reply.as_ref().is_some_and(|r| r[6] == 1),
+        ),
+        reply.as_deref().and_then(voltage),
     ))
 }
 
@@ -834,12 +849,13 @@ pub fn read(link: &Link) -> Result<State> {
         firmware.push_str("RX ");
         firmware.push_str(&version);
     }
-    let (battery, charging) = battery(&wire)?;
+    let ((battery, charging), millivolts) = battery(&wire)?;
     let mut state = State {
         model: model_name(link, device.cid, device.mid).into(),
         variant: Some((device.cid, device.mid)),
         firmware,
         battery,
+        millivolts,
         charging,
         pair: receiver && !device.wired,
         reset: true,

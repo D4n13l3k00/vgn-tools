@@ -7,6 +7,9 @@ pub(super) struct Power {
     pub prefs: Preferences,
     pub input: u8,
     monitor: Monitor,
+    gauge: Option<crate::core::charge::Gauge>,
+    pub shown: Option<u8>,
+    pub has_battery: bool,
     target: Option<Device>,
     pub watch: Option<gpui::Task<()>>,
     tracking: Option<(std::sync::mpsc::Sender<bool>, bool)>,
@@ -30,6 +33,9 @@ impl Power {
             warning,
             input: 15,
             monitor: Monitor::default(),
+            gauge: None,
+            shown: None,
+            has_battery: false,
             target: None,
             watch: None,
             tracking: None,
@@ -80,6 +86,7 @@ impl Hub {
                     }
                 }
             });
+        self.power.track_dpi(self.track_osd());
         self.power.watch = Some(cx.spawn(async move |this, cx| {
             let mut delay = Duration::from_secs(30);
             if let Some(updates) = updates {
@@ -92,6 +99,7 @@ impl Hub {
                                 .is_some_and(|s| select_hardware_level(s, level))
                             {
                                 hub.split_axes = false;
+                                hub.show_osd(Key::ActiveDpi, false, cx);
                                 if hub.gradient.is_none()
                                     && hub.edit.as_ref().is_some_and(|e| {
                                         matches!(e.key, Key::DpiX(_) | Key::DpiY(_) | Key::Color(_))
@@ -104,18 +112,24 @@ impl Hub {
                             }
                             false
                         }
-                        Update::Battery((level, charging)) => {
+                        Update::Battery((level, charging), mv) => {
                             let reload =
                                 level.is_some() && (hub.state.is_none() || hub.waiting_for_mouse());
                             if reload {
                                 // Report the charge immediately. Reveal the mouse only once
                                 // its model and controls are ready, not on the receiver card.
-                                hub.report_power(level, charging, cx);
+                                hub.sample_power(level, charging, mv);
+                                hub.report_power(hub.power.shown, charging, cx);
                             } else if let Some(state) = &mut hub.state {
+                                let old = (hub.power.shown, state.charging);
+                                state.millivolts = mv;
                                 state.battery = level;
                                 state.charging = charging;
-                                hub.show_power(cx);
-                                cx.notify();
+                                hub.sample_power(level, charging, mv);
+                                if old != (hub.power.shown, charging) {
+                                    hub.show_power(cx);
+                                    cx.notify();
+                                }
                             }
                             reload
                         }
@@ -134,6 +148,8 @@ impl Hub {
                         if let Some(state) = &mut hub.state {
                             state.battery = None;
                             state.charging = false;
+                            state.millivolts = None;
+                            hub.sample_power(None, false, None);
                             hub.show_power(cx);
                             cx.notify();
                         }
@@ -158,19 +174,53 @@ impl Hub {
         }));
     }
 
+    pub(super) fn sample_power(&mut self, level: Option<u8>, charging: bool, mv: Option<u16>) {
+        let device = self.devices.get(self.selected);
+        if self.power.target.as_ref() != device {
+            self.power.monitor = Monitor::default();
+            self.power.target = device.cloned();
+            self.power.has_battery = false;
+            self.power.gauge = None;
+        }
+        self.power.has_battery |= level.is_some();
+        if level.is_none() || !self.power.prefs.recalculate {
+            self.power.gauge = None;
+        }
+        self.power.shown = match (level, device) {
+            (Some(raw), Some(d))
+                if self.power.prefs.recalculate
+                    && matches!(d.product.family, "vgn-f1-pm" | "vgn-y2") =>
+            {
+                Some(crate::core::charge::Gauge::sample(
+                    &mut self.power.gauge,
+                    raw,
+                    mv,
+                    charging,
+                    std::time::Instant::now(),
+                ))
+            }
+            _ => level,
+        };
+    }
+
+    pub(super) fn refresh_sample(&mut self) {
+        let s = self.state.as_ref();
+        self.sample_power(
+            s.and_then(|s| s.battery),
+            s.is_some_and(|s| s.charging),
+            s.and_then(|s| s.millivolts),
+        );
+    }
+
     pub(super) fn show_power(&mut self, cx: &mut Context<Self>) {
         self.ensure_page();
-        let level = self.state.as_ref().and_then(|s| s.battery);
+        let level = self.power.shown;
         let charging = self.state.as_ref().is_some_and(|s| s.charging);
         self.report_power(level, charging, cx);
     }
 
     fn report_power(&mut self, level: Option<u8>, charging: bool, cx: &mut Context<Self>) {
         let device = self.devices.get(self.selected);
-        if self.power.target.as_ref() != device {
-            self.power.monitor = Monitor::default();
-            self.power.target = device.cloned();
-        }
         let state = self.state.as_ref();
         let model = state
             .map(|s| s.model.as_str())
@@ -223,6 +273,7 @@ impl Hub {
         let mut prefs = self.power.prefs.clone();
         match action {
             Action::Percentage => prefs.percentage = !prefs.percentage,
+            Action::Recalculate => prefs.recalculate = !prefs.recalculate,
             Action::Alerts => prefs.notifications = !prefs.notifications,
             Action::AddThreshold => ensure!(
                 prefs.thresholds.insert(self.power.input),
@@ -234,7 +285,12 @@ impl Hub {
             _ => unreachable!(),
         }
         prefs.save()?;
+        let changed = self.power.prefs.recalculate != prefs.recalculate;
         self.power.prefs = prefs;
+        if changed {
+            self.power.monitor = Monitor::default();
+            self.refresh_sample();
+        }
         self.power.warning = None;
         self.show_power(cx);
         Ok(())

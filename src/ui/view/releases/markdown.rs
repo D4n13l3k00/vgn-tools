@@ -178,18 +178,18 @@ pub(super) fn render(body: &str) -> Div {
             "This release has no notes."
         ));
     }
-    div().child(
-        column()
+    div().child(motion::Scroll {
+        viewport: column()
             .id("release-notes")
             .max_h(px(345.))
-            .overflow_y_scroll()
             .bg(rgb(SIDE))
-            .rounded_md()
+            .rounded_md(),
+        body: column()
             .p(px(GUTTER))
             .gap_2()
             .text_sm()
             .children(blocks.into_iter().enumerate().map(|(i, b)| b.view(i))),
-    )
+    })
 }
 
 #[cfg(test)]
