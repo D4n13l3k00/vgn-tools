@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::watch::{Update, Watch};
 use crate::desktop::battery::{self, Monitor, Preferences};
 use std::time::Duration;
 
@@ -7,6 +8,8 @@ pub(super) struct Power {
     pub input: u8,
     monitor: Monitor,
     target: Option<Device>,
+    pub watch: Option<gpui::Task<()>>,
+    tracking: Option<(std::sync::mpsc::Sender<bool>, bool)>,
     pub warning: Option<String>,
 }
 
@@ -28,6 +31,22 @@ impl Power {
             input: 15,
             monitor: Monitor::default(),
             target: None,
+            watch: None,
+            tracking: None,
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.tracking = None;
+        self.watch = None;
+    }
+
+    pub fn track_dpi(&mut self, visible: bool) {
+        if let Some((sender, enabled)) = &mut self.tracking
+            && visible != *enabled
+        {
+            let _ = sender.send(visible);
+            *enabled = visible;
         }
     }
 }
@@ -39,75 +58,114 @@ impl Hub {
             .is_some_and(|s| s.pair && s.settings.is_empty())
     }
 
-    pub(super) fn schedule_power(cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let mut delay = 2;
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(delay))
-                    .await;
-                let quick = delay == 2;
-                delay = 30;
-                let Ok(job) = this.update(cx, |hub, cx| {
-                    if hub.waiting_for_mouse() && cx.active_window().is_some() {
-                        delay = 2;
+    pub(super) fn schedule_power(&mut self, cx: &mut Context<Self>) {
+        let initial = self.state.as_ref().map(|s| (s.battery, s.charging));
+        let updates = self
+            .devices
+            .get(self.selected)
+            .filter(|device| initial.is_some() || device.product.receiver)
+            .and_then(|device| {
+                match Watch::start(
+                    device.clone(),
+                    self.io.clone(),
+                    initial.unwrap_or((None, false)),
+                ) {
+                    Ok(watch) => {
+                        self.power.tracking = Some((watch.tracking, false));
+                        Some(watch.updates)
                     }
-                    if hub.busy {
-                        return None;
+                    Err(error) => {
+                        self.power.warning = Some(error.to_string());
+                        None
                     }
-                    if hub.state.is_none() || hub.waiting_for_mouse() {
-                        if !hub.recorder.active {
-                            hub.scan(cx);
+                }
+            });
+        self.power.watch = Some(cx.spawn(async move |this, cx| {
+            let mut delay = Duration::from_secs(30);
+            if let Some(updates) = updates {
+                while let Ok(update) = updates.recv().await {
+                    let Ok(reload) = this.update(cx, |hub, cx| match update {
+                        Update::Dpi(level) => {
+                            if hub
+                                .state
+                                .as_mut()
+                                .is_some_and(|s| select_hardware_level(s, level))
+                            {
+                                hub.split_axes = false;
+                                if hub.gradient.is_none()
+                                    && hub.edit.as_ref().is_some_and(|e| {
+                                        matches!(e.key, Key::DpiX(_) | Key::DpiY(_) | Key::Color(_))
+                                    })
+                                {
+                                    hub.edit = None;
+                                    hub.drag = None;
+                                }
+                                cx.notify();
+                            }
+                            false
                         }
-                        return None;
-                    }
-                    if quick {
-                        return None;
-                    }
-                    Some((hub.devices[hub.selected].clone(), hub.io.clone()))
-                }) else {
-                    break;
-                };
-                let Some((device, io)) = job else { continue };
-                let (device, sample) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let _guard = io.lock().unwrap();
-                        let sample = device.open().map(|link| link.power());
-                        (device, sample)
-                    })
-                    .await;
-                let _ = this.update(cx, |hub, cx| {
-                    if hub.busy || hub.devices.get(hub.selected) != Some(&device) {
+                        Update::Battery((level, charging)) => {
+                            let reload =
+                                level.is_some() && (hub.state.is_none() || hub.waiting_for_mouse());
+                            if reload {
+                                // Report the charge immediately. Reveal the mouse only once
+                                // its model and controls are ready, not on the receiver card.
+                                hub.report_power(level, charging, cx);
+                            } else if let Some(state) = &mut hub.state {
+                                state.battery = level;
+                                state.charging = charging;
+                                hub.show_power(cx);
+                                cx.notify();
+                            }
+                            reload
+                        }
+                    }) else {
                         return;
+                    };
+                    if reload {
+                        delay = Duration::ZERO;
+                        break;
                     }
-                    let Ok(sample) = sample else {
-                        if !hub.recorder.active && hub.edit.is_none() && hub.pending.is_empty() {
-                            hub.scan(cx);
-                        } else if let Some(state) = &mut hub.state {
+                }
+                if !delay.is_zero() {
+                    // Receiver unplugged. Don't churn scans on persistent HID errors.
+                    delay = Duration::from_secs(2);
+                    let _ = this.update(cx, |hub, cx| {
+                        if let Some(state) = &mut hub.state {
                             state.battery = None;
                             state.charging = false;
                             hub.show_power(cx);
                             cx.notify();
                         }
-                        return;
-                    };
-                    let Some(state) = &mut hub.state else { return };
-                    let (level, charging) = sample.unwrap_or((None, false));
-                    if (state.battery, state.charging) != (level, charging) {
-                        state.battery = level;
-                        state.charging = charging;
-                        hub.show_power(cx);
-                        cx.notify();
-                    }
-                });
+                    });
+                }
             }
-        })
-        .detach();
+            loop {
+                if !delay.is_zero() {
+                    cx.background_executor().timer(delay).await;
+                }
+                let retry = this.update(cx, |hub, cx| {
+                    if !hub.recorder.active && hub.edit.is_none() && hub.pending.is_empty() {
+                        hub.scan(cx);
+                    }
+                    !hub.busy
+                });
+                if !matches!(retry, Ok(true)) {
+                    return;
+                }
+                delay = Duration::from_millis(500);
+            }
+        }));
     }
 
     pub(super) fn show_power(&mut self, cx: &mut Context<Self>) {
         self.ensure_page();
+        let level = self.state.as_ref().and_then(|s| s.battery);
+        let charging = self.state.as_ref().is_some_and(|s| s.charging);
+        self.report_power(level, charging, cx);
+    }
+
+    fn report_power(&mut self, level: Option<u8>, charging: bool, cx: &mut Context<Self>) {
         let device = self.devices.get(self.selected);
         if self.power.target.as_ref() != device {
             self.power.monitor = Monitor::default();
@@ -120,10 +178,14 @@ impl Hub {
             .or_else(|| device.map(|d| d.product.name))
             .unwrap_or("VGN Tools");
         let model = model_label(model);
-        let level = state.and_then(|s| s.battery);
-        let charging = state.is_some_and(|s| s.charging);
         if let Ok(tray) = &self.tray
-            && let Err(e) = tray.update(model, level, charging, &self.power.prefs)
+            && let Err(e) = tray.update(
+                model,
+                level,
+                charging,
+                &self.power.prefs,
+                settings::accent(),
+            )
         {
             self.power.warning = Some(tf!(
                 "Не удалось обновить значок: {e}",
@@ -177,4 +239,37 @@ impl Hub {
         self.show_power(cx);
         Ok(())
     }
+}
+
+fn select_hardware_level(state: &mut State, level: u8) -> bool {
+    let value = i32::from(level);
+    if state.setting(Key::DpiX(level)).is_none() {
+        return false;
+    }
+    let Some(active) = state.settings.iter_mut().find(|s| s.key == Key::ActiveDpi) else {
+        return false;
+    };
+    if active.value == value || !active.accepts(value) {
+        return false;
+    }
+    active.value = value;
+    true
+}
+
+#[test]
+fn hardware_switch_skips_disabled_levels_and_preserves_values() {
+    let mut state = State {
+        settings: vec![
+            Setting::range(Key::ActiveDpi, 0, 0, 1, 1),
+            Setting::range(Key::DpiX(0), 400, 50, 42000, 50),
+            Setting::range(Key::DpiX(1), 800, 50, 42000, 50),
+            Setting::range(Key::DpiX(2), 1600, 50, 42000, 50),
+        ],
+        ..State::default()
+    };
+    assert!(select_hardware_level(&mut state, 1));
+    assert!(!select_hardware_level(&mut state, 1));
+    assert!(!select_hardware_level(&mut state, 2));
+    assert_eq!(state.setting(Key::ActiveDpi).unwrap().value, 1);
+    assert_eq!(state.setting(Key::DpiX(1)).unwrap().value, 800);
 }

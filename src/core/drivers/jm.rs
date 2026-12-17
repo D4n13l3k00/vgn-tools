@@ -11,6 +11,7 @@ const PAIR_STATUS: u8 = 6;
 const WRITE_FLASH: u8 = 7;
 const READ_FLASH: u8 = 8;
 const RESET: u8 = 9;
+const STATUS_CHANGED: u8 = 10;
 const GET_PROFILE: u8 = 14;
 const SET_PROFILE: u8 = 15;
 const VERSION: u8 = 18;
@@ -759,6 +760,35 @@ fn report_version(wire: &Wire<'_>, op: u8) -> Result<Option<String>> {
     Ok(wire
         .optional_query(op, 7)?
         .map(|reply| format!("{}{:02x}", reply[5], reply[6])))
+}
+
+pub(in crate::core) fn event(report: &[u8]) -> Option<crate::core::watch::Event> {
+    use crate::core::watch::Event;
+    match *report {
+        [REPORT, STATUS_CHANGED, 0, _, _, _, flags, ..] => Some(Event::Changed {
+            dpi: flags & 1 != 0,
+            battery: flags & 64 != 0,
+        }),
+        [REPORT, ONLINE, 0, _, _, _, 0, ..] => Some(Event::Sample(None, false)),
+        [REPORT, ONLINE, 0, _, _, _, 1, ..] => Some(Event::Online),
+        [
+            REPORT,
+            BATTERY,
+            0,
+            _,
+            _,
+            _,
+            level @ 0..=100,
+            charging @ 0..=1,
+            ..,
+        ] => Some(Event::Sample(Some(level), charging == 1)),
+        _ => None,
+    }
+}
+
+pub fn active_dpi(link: &Link) -> Result<u8> {
+    let bytes = Wire(link).record::<2>(ACTIVE_DPI)?;
+    byte(&bytes, 0).context(t!("Неверная контрольная сумма DPI", "Invalid DPI checksum"))
 }
 
 pub fn power(link: &Link) -> Result<(Option<u8>, bool)> {

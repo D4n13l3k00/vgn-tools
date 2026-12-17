@@ -649,6 +649,16 @@ fn dpi_offsets(stage: u8) -> Result<(usize, usize, usize)> {
     ))
 }
 
+pub fn active_dpi(link: &Link) -> Result<u8> {
+    let value = Session::open(link)?.get([33, 3], 1)?[0];
+    let active = value >> 4;
+    ensure!(
+        (1..=value & 15).contains(&active),
+        t!("Неверный уровень DPI", "Invalid DPI level")
+    );
+    Ok(active - 1)
+}
+
 pub fn power(link: &Link) -> Result<(Option<u8>, bool)> {
     let status = Session::open(link)?.get([2, 0], 4)?;
     if link.receiver && status[1] != 1 {

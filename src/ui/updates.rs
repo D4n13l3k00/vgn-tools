@@ -1,6 +1,34 @@
 use super::*;
 use crate::desktop::update::{self, Update};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum UpdateDialog {
+    Closed,
+    Open,
+    Closing(Instant),
+}
+
+impl UpdateDialog {
+    pub fn close(&mut self) {
+        if *self == Self::Open {
+            *self = Self::Closing(Instant::now());
+        }
+    }
+
+    pub fn exit_progress(&mut self, window: &mut Window, cx: &Context<Hub>) -> f32 {
+        let Self::Closing(started) = self else {
+            return 0.;
+        };
+        let t = started.elapsed().as_secs_f32() / 0.18;
+        if t >= 1. || cx.reduce_motion() {
+            *self = Self::Closed;
+            return 1.;
+        }
+        window.request_animation_frame();
+        t * t * (3. - 2. * t)
+    }
+}
 
 #[derive(Default)]
 pub(super) enum Updates {
@@ -20,7 +48,9 @@ impl Hub {
         if update::REPO.is_none() {
             return;
         }
-        self.check_updates(cx);
+        if self.settings.auto_update {
+            self.check_updates(cx);
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -28,7 +58,7 @@ impl Hub {
                     .await;
                 if this
                     .update(cx, |hub, cx| {
-                        if !hub.update_open {
+                        if hub.settings.auto_update && hub.update_dialog == UpdateDialog::Closed {
                             hub.check_updates(cx);
                         }
                     })

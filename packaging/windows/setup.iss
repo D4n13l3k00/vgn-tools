@@ -74,6 +74,9 @@ Name: "{userstartup}\VGN Tools"; Filename: "{app}\vgn-tools.exe"; WorkingDir: "{
 Type: files; Name: "{userdesktop}\VGN Tools.lnk"; Check: RemoveDesktopShortcut
 Type: files; Name: "{userstartup}\VGN Tools.lnk"; Check: RemoveStartupShortcut
 
+[UninstallDelete]
+Type: files; Name: "{userstartup}\VGN Tools.lnk"
+
 [Run]
 Filename: "{app}\vgn-tools.exe"; WorkingDir: "{app}"; Flags: nowait; Check: LaunchApp
 
@@ -138,7 +141,7 @@ var
 begin
   Ota := ExpandConstant('{param:OTA|0}') = '1';
   HadDesktopShortcut := GetPreviousData('DesktopShortcut', '0') = '1';
-  HadStartupShortcut := GetPreviousData('StartupShortcut', '0') = '1';
+  HadStartupShortcut := FileExists(ExpandConstant('{userstartup}\VGN Tools.lnk'));
 
   WizardForm.SelectDirBitmapImage.Hide;
   WizardForm.SelectDirLabel.Hide;
@@ -169,7 +172,6 @@ end;
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
   SetPreviousData(PreviousDataKey, 'DesktopShortcut', IntToStr(Ord(DesktopShortcut.Checked)));
-  SetPreviousData(PreviousDataKey, 'StartupShortcut', IntToStr(Ord(StartupShortcut.Checked)));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

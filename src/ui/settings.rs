@@ -1,0 +1,163 @@
+use super::*;
+use crate::desktop::startup;
+use serde::{Deserialize, Serialize};
+use std::{cell::Cell, fs, path::Path};
+
+pub(super) const APP_ACCENT: Key = Key::Extra("Акцентный цвет");
+pub(super) const DEFAULT_ACCENT: u32 = 0xc0df16;
+
+// GPUI runs all views, including animation callbacks, on the application thread.
+thread_local! {
+    static ACCENT: Cell<u32> = const { Cell::new(DEFAULT_ACCENT) };
+}
+
+pub(super) fn accent() -> u32 {
+    ACCENT.get()
+}
+
+pub(super) fn mix(a: u32, b: u32, amount: u32) -> u32 {
+    color::interpolate(a, b, amount, 100)
+}
+
+fn readable(color: u32) -> u32 {
+    // Keep dark custom colors legible as text and as backgrounds for black labels.
+    let brightness = ((color >> 16) * 299 + (color >> 8 & 255) * 587 + (color & 255) * 114) / 1000;
+    if brightness >= 145 {
+        color
+    } else {
+        mix(
+            color,
+            0xffffff,
+            ((145 - brightness) * 100).div_ceil(255 - brightness),
+        )
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Settings {
+    pub accent: u32,
+    pub auto_update: bool,
+    pub close_to_tray: bool,
+    #[serde(skip)]
+    pub startup: bool,
+    #[serde(skip)]
+    pub warning: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            accent: DEFAULT_ACCENT,
+            auto_update: true,
+            close_to_tray: true,
+            startup: false,
+            warning: None,
+        }
+    }
+}
+
+impl Settings {
+    fn read(dir: &Path) -> Result<Self> {
+        let file = dir.join("settings.json");
+        if !file.try_exists()? {
+            return Ok(Self::default());
+        }
+        let value: Self = serde_json::from_slice(&fs::read(file)?)?;
+        ensure!(
+            value.accent <= 0xffffff,
+            t!("Неверный цвет интерфейса", "Invalid accent color")
+        );
+        Ok(value)
+    }
+
+    pub fn load() -> Self {
+        let settings = storage::directory()
+            .and_then(|dir| Self::read(&dir))
+            .unwrap_or_else(|err| Self {
+                warning: Some(tf!(
+                    "Не удалось прочитать настройки: {err}",
+                    "Could not load preferences: {err}"
+                )),
+                ..Self::default()
+            });
+        ACCENT.set(readable(settings.accent));
+        settings
+    }
+
+    fn save(&self, dir: &Path) -> Result<()> {
+        fs::create_dir_all(dir)?;
+        let temp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(temp.as_file(), self)?;
+        temp.persist(dir.join("settings.json"))?;
+        Ok(())
+    }
+
+    fn update(&mut self, change: impl FnOnce(&mut Self)) -> Result<()> {
+        let mut next = self.clone();
+        change(&mut next);
+        next.save(&storage::directory()?).context(t!(
+            "Не удалось сохранить настройки",
+            "Could not save preferences"
+        ))?;
+        next.warning = None;
+        ACCENT.set(readable(next.accent));
+        *self = next;
+        Ok(())
+    }
+
+    pub fn set_accent(&mut self, color: u32) -> Result<()> {
+        self.update(|s| s.accent = color)
+    }
+
+    pub fn set_close_to_tray(&mut self, enabled: bool) -> Result<()> {
+        if self.close_to_tray == enabled {
+            return Ok(());
+        }
+        self.update(|s| s.close_to_tray = enabled)
+    }
+
+    pub fn toggle_updates(&mut self) -> Result<()> {
+        self.update(|s| s.auto_update = !s.auto_update)
+    }
+
+    pub fn refresh_startup(&mut self) {
+        match startup::enabled() {
+            Ok(value) => self.startup = value,
+            Err(err) => self.warning = Some(err.to_string()),
+        }
+    }
+
+    pub fn toggle_startup(&mut self) -> Result<()> {
+        startup::set(!self.startup).context(t!(
+            "Не удалось изменить автозапуск",
+            "Could not change startup settings"
+        ))?;
+        self.startup = !self.startup;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_travel_with_portable_data_but_not_system_startup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let prefs = Settings {
+            accent: 0x003366,
+            auto_update: false,
+            close_to_tray: false,
+            startup: true,
+            warning: None,
+        };
+        prefs.save(dir.path())?;
+        let saved = Settings::read(dir.path())?;
+        assert_eq!(saved.accent, 0x003366);
+        assert!(!saved.auto_update && !saved.startup && !saved.close_to_tray);
+        assert_ne!(readable(saved.accent), saved.accent);
+        assert_eq!(readable(DEFAULT_ACCENT), DEFAULT_ACCENT);
+        Ok(())
+    }
+}

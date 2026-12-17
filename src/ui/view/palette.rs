@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::color::{Picker, Track};
+use crate::ui::color::{Gradient, Picker, Track};
 use gpui::{MouseButton, linear_color_stop as stop, linear_gradient as gradient, relative, rgba};
 use std::{cell::Cell, rc::Rc};
 
@@ -11,10 +11,9 @@ const COLORS: [u32; 15] = [
 fn swatches(cx: &Context<Hub>, selected: u32, key: Option<Key>) -> Div {
     row().gap_1().flex_wrap().children(COLORS.map(|color| {
         let action = key.map_or(Action::Swatch(color), |k| Action::Choose(k, color as i32));
-        control(cx, format!("chip{color}"), false, action)
+        pill(cx, format!("chip{color}"), false, action)
             .size_6()
             .p(px(2.))
-            .rounded_full()
             .border_1()
             .border_color(rgb(if color == selected { INK } else { BUTTON }))
             .child(div().size_full().rounded_full().bg(rgb(color)))
@@ -81,12 +80,15 @@ fn track(kind: Track, inner: Div, cx: &Context<Hub>) -> Div {
         .child(inner)
 }
 
-pub(super) fn editor(edit: &Edit, picker: &Picker, original: u32, cx: &Context<Hub>) -> Div {
+fn picker_tracks(picker: &Picker, height: f32, cx: &Context<Hub>) -> [Div; 2] {
+    const HUES: [u32; 7] = [
+        0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xff0000,
+    ];
     let hue = Picker::rgb(picker.hue, 1., 1.);
     let color = picker.current();
     let square = div()
         .relative()
-        .h(px(156.))
+        .h(px(height))
         .bg(gradient(90., stop(rgb(INK), 0.), stop(rgb(hue), 1.)))
         .child(
             div()
@@ -98,76 +100,170 @@ pub(super) fn editor(edit: &Edit, picker: &Picker, original: u32, cx: &Context<H
         .relative()
         .flex()
         .h(px(20.))
-        .children((0..6).map(|i| {
-            let base = |idx: i32| rgb(Picker::rgb(idx as f32 / 6., 1., 1.));
-            div()
-                .flex_1()
-                .h_full()
-                .bg(gradient(90., stop(base(i), 0.), stop(base(i + 1), 1.)))
+        .children(HUES.windows(2).map(|pair| {
+            div().flex_1().h_full().bg(gradient(
+                90.,
+                stop(rgb(pair[0]), 0.),
+                stop(rgb(pair[1]), 1.),
+            ))
         }))
         .child(marker(picker.hue, 0.5, hue));
-    let [_, r, g, b] = color.to_be_bytes();
-    let preview = |color| {
-        div()
-            .w(px(30.))
-            .h(px(32.))
-            .rounded_md()
-            .bg(rgb(color))
-            .border_1()
-            .border_color(rgb(BUTTON))
-    };
-    let card = panel()
-        .id("color-popup")
+    [
+        track(Track::Field, square, cx),
+        track(Track::Hue, spectrum, cx),
+    ]
+}
+
+fn hex_input(edit: &Edit, color: u32, cx: &Context<Hub>) -> Stateful<Div> {
+    button(
+        cx,
+        "hex",
+        format!("#{}│", edit.input),
+        false,
+        Action::Swatch(color),
+    )
+    .min_w(px(112.))
+    .border_1()
+    .border_color(rgb(if edit.hex().is_some() { accent() } else { RED }))
+}
+
+fn color_preview(color: u32) -> Div {
+    div()
+        .w(px(30.))
+        .h(px(32.))
+        .rounded_md()
+        .bg(rgb(color))
+        .border_1()
+        .border_color(rgb(BUTTON))
+}
+
+fn card(id: &'static str, width: f32) -> Stateful<Div> {
+    panel()
+        .id(id)
         .occlude()
-        .w(px(454.))
+        .w(px(width))
         .bg(rgb(0x282828))
         .border_1()
         .border_color(rgb(0x555555))
         .shadow_lg()
+}
+
+fn footer(cx: &Context<Hub>) -> Div {
+    row()
+        .child(space())
+        .child(button(
+            cx,
+            "cancel-color",
+            t!("Отмена", "Cancel"),
+            false,
+            Action::Cancel,
+        ))
+        .child(button(
+            cx,
+            "apply-color",
+            t!("Применить", "Apply"),
+            true,
+            Action::Accept,
+        ))
+}
+
+pub(super) fn editor(edit: &Edit, picker: &Picker, original: u32, cx: &Context<Hub>) -> Div {
+    let color = picker.current();
+    let [_, r, g, b] = color.to_be_bytes();
+    let card = card("color-popup", 454.)
         .child(title(label(edit.key)))
-        .child(track(Track::Field, square, cx))
-        .child(track(Track::Hue, spectrum, cx))
+        .children(picker_tracks(picker, 156., cx))
         .child(
             row()
                 .flex_wrap()
-                .child(preview(original))
+                .child(color_preview(original))
                 .child(note("→"))
-                .child(preview(color))
+                .child(color_preview(color))
                 .child(note(format!("RGB  {r}, {g}, {b}")))
                 .child(space())
                 .child(note("HEX"))
-                .child(
-                    button(
-                        cx,
-                        "hex",
-                        format!("#{}│", edit.input),
-                        false,
-                        Action::Swatch(color),
-                    )
-                    .min_w(px(112.))
-                    .border_1()
-                    .border_color(rgb(if edit.hex().is_some() { ACCENT } else { RED })),
-                ),
+                .child(hex_input(edit, color, cx)),
         )
         .child(swatches(cx, color, None))
+        .child(footer(cx));
+    popup("palette-in", card, cx)
+}
+
+pub(super) fn gradient_editor(
+    edit: &Edit,
+    picker: &Picker,
+    draft: &Gradient,
+    cx: &Context<Hub>,
+) -> Div {
+    let color = picker.current();
+    let ends = draft.ends(edit);
+    let colors = ends.map(|endpoint| endpoint.picker.as_ref().unwrap().current());
+    let endpoints = row().children(ends.into_iter().zip(colors).enumerate().map(
+        |(index, (endpoint, color))| {
+            let Key::Color(level) = endpoint.key else {
+                unreachable!()
+            };
+            let level = usize::from(level) + 1;
+            let last = index == 1;
+            let selected = endpoint.key == edit.key;
+            let text = if last {
+                tf!("Конец · DPI {level}", "End · DPI {level}")
+            } else {
+                tf!("Начало · DPI {level}", "Start · DPI {level}")
+            };
+            let id = if last {
+                "gradient-last"
+            } else {
+                "gradient-first"
+            };
+            control(cx, id, selected, Action::GradientEnd(last))
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap_2()
+                .border_1()
+                .border_color(rgb(if endpoint.hex().is_none() {
+                    RED
+                } else if selected {
+                    accent()
+                } else {
+                    BUTTON
+                }))
+                .child(div().size_4().rounded_sm().bg(rgb(color)))
+                .child(text)
+        },
+    ));
+    let strip = div()
+        .flex()
+        .h(px(16.))
+        .gap(px(1.))
+        .rounded_sm()
+        .overflow_hidden()
+        .border_1()
+        .border_color(rgb(BUTTON))
+        .children(
+            draft
+                .colors(colors[0], colors[1])
+                .map(|(_, color)| div().flex_1().h_full().bg(rgb(color))),
+        );
+    let card = card("gradient-popup", 454.)
+        .gap_2()
+        .child(title(t!("Градиент DPI", "DPI gradient")))
+        .child(endpoints)
+        .child(strip)
+        .children(picker_tracks(picker, 112., cx))
         .child(
             row()
-                .child(space())
-                .child(button(
-                    cx,
-                    "cancel-color",
-                    t!("Отмена", "Cancel"),
-                    false,
-                    Action::Cancel,
-                ))
-                .child(button(
-                    cx,
-                    "apply-color",
-                    t!("Применить", "Apply"),
-                    true,
-                    Action::Accept,
-                )),
-        );
+                .justify_end()
+                .child(note("HEX"))
+                .child(hex_input(edit, color, cx)),
+        )
+        .child(swatches(cx, color, None))
+        .child(footer(cx));
+    popup("gradient-in", card, cx)
+}
+
+fn popup(id: &'static str, card: Stateful<Div>, cx: &Context<Hub>) -> Div {
     let backdrop = div().bg(rgba(0x00000066)).on_mouse_down(
         MouseButton::Left,
         cx.listener(|hub, _, _, cx| {
@@ -176,5 +272,5 @@ pub(super) fn editor(edit: &Edit, picker: &Picker, original: u32, cx: &Context<H
             cx.notify();
         }),
     );
-    motion::popup("palette-in", card, backdrop, SIDEBAR_WIDTH)
+    motion::popup(id, card, backdrop, SIDEBAR_WIDTH)
 }

@@ -656,6 +656,10 @@ fn write_curve(link: &Link, key: Key, value: i32) -> Result<()> {
     send(link, &packet, &[])
 }
 
+pub fn active_dpi(link: &Link) -> Result<u8> {
+    Ok(DpiTable::read(link)?.active()? as u8)
+}
+
 pub fn power(link: &Link) -> Result<(Option<u8>, bool)> {
     let level = get(link, &[DEVICE_INFO, 37], 3)?[2];
     Ok(((level <= 100).then_some(level), false))

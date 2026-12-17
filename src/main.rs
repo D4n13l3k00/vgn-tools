@@ -49,8 +49,6 @@ fn show(cx: &mut App, hub: Entity<Hub>) {
             ..Default::default()
         }),
         app_id: Some("vgn-tools".into()),
-        #[cfg(target_os = "linux")]
-        icon: Some(std::sync::Arc::new(ICON.clone())),
         ..Default::default()
     };
     let task = cx.open_window(options, move |window, cx| {
@@ -92,36 +90,37 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let start_hidden = std::env::args_os().any(|arg| arg == "--tray");
-    gpui_platform::application().run(move |cx| {
-        let tray = tray::install(tx);
-        if tray.is_ok() {
-            cx.set_quit_mode(QuitMode::Explicit);
-        }
-        let hub = cx.new(|cx| Hub::new(tray, cx));
-        if !start_hidden || !hub.read(cx).has_tray() {
-            show(cx, hub.clone());
-        }
-        cx.on_window_closed({
-            let hub = hub.clone();
-            move |cx, _| hub.update(cx, |hub, _| hub.window_closed())
-        })
-        .detach();
-        cx.spawn(async move |cx| {
-            while let Ok(event) = rx.recv().await {
-                cx.update(|cx| match event {
-                    tray::Event::Quit => {
-                        hub.update(cx, |hub, cx| hub.request_quit(cx));
-                        show(cx, hub.clone());
-                    }
-                    tray::Event::Show => show(cx, hub.clone()),
-                    tray::Event::Refresh => {
-                        hub.update(cx, |hub, cx| hub.scan(cx));
-                        show(cx, hub.clone());
-                    }
-                });
+    gpui_platform::application()
+        .with_assets(ui::icons::Icons)
+        .run(move |cx| {
+            let hub = cx.new(|cx| Hub::new(tx, cx));
+            if hub.read(cx).has_tray() {
+                cx.set_quit_mode(QuitMode::Explicit);
             }
-        })
-        .detach();
-    });
+            if !start_hidden || !hub.read(cx).has_tray() {
+                show(cx, hub.clone());
+            }
+            cx.on_window_closed({
+                let hub = hub.clone();
+                move |cx, _| hub.update(cx, |hub, cx| hub.window_closed(cx))
+            })
+            .detach();
+            cx.spawn(async move |cx| {
+                while let Ok(event) = rx.recv().await {
+                    cx.update(|cx| match event {
+                        tray::Event::Quit => {
+                            hub.update(cx, |hub, cx| hub.request_quit(cx));
+                            show(cx, hub.clone());
+                        }
+                        tray::Event::Show => show(cx, hub.clone()),
+                        tray::Event::Refresh => {
+                            hub.update(cx, |hub, cx| hub.scan(cx));
+                            show(cx, hub.clone());
+                        }
+                    });
+                }
+            })
+            .detach();
+        });
     Ok(())
 }

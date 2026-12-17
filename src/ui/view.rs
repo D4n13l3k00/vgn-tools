@@ -2,11 +2,14 @@ mod controls;
 mod dashboard;
 mod motion;
 mod palette;
+mod preferences;
 mod releases;
+use super::settings::{accent, mix};
 use super::*;
 use gpui::{
-    Animation, AnimationExt, Context, Div, FontWeight, KeyUpEvent, ModifiersChangedEvent, Render,
-    SharedString, Stateful, Window, div, px, rgb,
+    Animation, AnimationExt, Context, DispatchPhase, Div, Entity, FontWeight, KeyUpEvent,
+    ModifiersChangedEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription,
+    WeakEntity, Window, canvas, div, px, rgb,
 };
 use std::time::Duration;
 
@@ -20,7 +23,6 @@ const PANEL: u32 = 0x1f1f1f;
 const BUTTON: u32 = 0x363636;
 const INK: u32 = 0xffffff;
 const MUTED: u32 = 0xb2b2b2;
-const ACCENT: u32 = 0xc0df16;
 const RED: u32 = 0xff826e;
 const HEADER: u32 = 0x101010;
 const SIDEBAR_WIDTH: f32 = 268.;
@@ -53,7 +55,7 @@ fn space() -> Div {
     div().flex_1()
 }
 
-fn control(
+fn clickable(
     cx: &Context<Hub>,
     id: impl Into<SharedString>,
     primary: bool,
@@ -63,24 +65,48 @@ fn control(
         .id(id.into())
         .px_3()
         .py_2()
-        .rounded_md()
         .cursor_pointer()
         .flex_shrink_0()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .bg(rgb(if primary { ACCENT } else { BUTTON }))
+        .bg(rgb(if primary { accent() } else { BUTTON }))
         .text_color(rgb(if primary { BG } else { INK }))
-        .when(!matches!(action, Action::Page(_)), |d| {
-            d.hover(move |d| d.bg(rgb(if primary { 0xd8f54c } else { 0x494949 })))
+        .active(move |d| {
+            d.bg(rgb(if primary {
+                mix(accent(), BG, 15)
+            } else {
+                0x272727
+            }))
         })
-        .active(move |d| d.bg(rgb(if primary { 0x9eb90e } else { 0x272727 })))
         .on_click(cx.listener(move |hub, _, window, cx| {
             hub.focus.focus(window, cx);
-            if let Err(e) = hub.handle(action.clone(), window, cx) {
+            if let Err(e) = hub.handle(action.clone(), cx) {
                 hub.fail(e);
             }
             cx.notify();
         }))
+}
+
+fn control(
+    cx: &Context<Hub>,
+    id: impl Into<SharedString>,
+    primary: bool,
+    action: Action,
+) -> Stateful<Div> {
+    clickable(cx, id, primary, action)
+        .rounded_md()
+        .child(motion::Hover { round: false })
+}
+
+fn pill(
+    cx: &Context<Hub>,
+    id: impl Into<SharedString>,
+    primary: bool,
+    action: Action,
+) -> Stateful<Div> {
+    clickable(cx, id, primary, action)
+        .rounded_full()
+        .child(motion::Hover { round: true })
 }
 
 fn button(
@@ -94,6 +120,9 @@ fn button(
 }
 
 fn label(key: Key) -> SharedString {
+    if key == APP_ACCENT {
+        return t!("Акцентный цвет", "Accent color").into();
+    }
     match key.label() {
         std::borrow::Cow::Borrowed(s) => s.into(),
         std::borrow::Cow::Owned(s) => s.into(),
@@ -180,6 +209,7 @@ fn page_name(page: Page) -> &'static str {
         Page::Device => t!("Устройство", "Device"),
         Page::Lighting => t!("Подсветка", "Lighting"),
         Page::Battery => t!("Заряд и оповещения", "Battery and alerts"),
+        Page::App => t!("Настройки", "Settings"),
     }
 }
 fn summary(change: &Change) -> String {
@@ -675,6 +705,9 @@ impl Hub {
         )
     }
     fn content(&self, cx: &Context<Self>) -> Div {
+        if self.page == Page::App {
+            return self.preferences(cx);
+        }
         if let [Change::Set(Key::DpiCount, n)] = self.pending.as_slice()
             && let Some(count) = self.state.as_ref().and_then(|s| s.setting(Key::DpiCount))
             && *n == count.value - 1
@@ -836,8 +869,93 @@ fn modal(id: &'static str, card: Div, width: f32) -> Div {
     motion::popup(id, card, div().bg(gpui::rgba(0x00000088)), 0.)
 }
 
-impl Render for Hub {
+pub(super) struct Parts {
+    surface: Entity<Surface>,
+    palette: Entity<ColorPopup>,
+}
+
+impl Parts {
+    fn new(cx: &mut Context<Hub>) -> Self {
+        let hub = cx.entity();
+        let surface = cx.new(|cx| Surface {
+            hub: hub.downgrade(),
+            _watch: cx.observe(&hub, |_, _, cx| cx.notify()),
+        });
+        let palette = cx.new(|_| ColorPopup(hub.downgrade()));
+        Self { surface, palette }
+    }
+
+    pub(super) fn refresh_palette(&self, cx: &mut Context<Hub>) {
+        self.palette.update(cx, |_, cx| cx.notify());
+    }
+}
+
+struct Surface {
+    hub: WeakEntity<Hub>,
+    _watch: Subscription,
+}
+
+impl Render for Surface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hub.update(cx, |hub, cx| hub.surface(cx)).unwrap()
+    }
+}
+
+struct ColorPopup(WeakEntity<Hub>);
+
+impl Render for ColorPopup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |hub, cx| {
+                let Some(popup) = hub.color_popup(cx) else {
+                    return div();
+                };
+                let hub = cx.weak_entity();
+                // The card and backdrop occlude the root hitbox. Capture without
+                // a hitbox so dragging also works outside the card.
+                popup.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture && e.dragging() {
+                                    let _ = hub.update(cx, |hub, cx| {
+                                        if hub.pick_color(e.position, false, cx) {
+                                            cx.stop_propagation();
+                                        }
+                                    });
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
+            .unwrap()
+    }
+}
+
+impl Hub {
+    fn color_popup(&self, cx: &Context<Self>) -> Option<Div> {
+        let edit = self.edit.as_ref()?;
+        let picker = edit.picker.as_ref()?;
+        if let Some(gradient) = &self.gradient {
+            return Some(palette::gradient_editor(edit, picker, gradient, cx));
+        }
+        let original = if edit.key == APP_ACCENT {
+            self.settings.accent
+        } else {
+            self.state.as_ref()?.setting(edit.key)?.value as u32
+        };
+        Some(palette::editor(edit, picker, original, cx))
+    }
+
+    fn surface(&self, cx: &Context<Self>) -> Div {
+        // A wake can restore just the charge or replace the receiver with a mouse.
+        // Neither percentage changes nor ordinary settings reads restart the reveal.
+        let ready = self.state.is_some() && !self.waiting_for_mouse();
+        let reveal = usize::from(ready) * 2 + usize::from(self.has_page(Page::Battery));
         let mut side = column()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
@@ -845,7 +963,14 @@ impl Render for Hub {
             .bg(rgb(SIDE))
             .p(px(GUTTER))
             .gap_2()
-            .child(self.device_card())
+            .child(
+                self.device_card()
+                    .min_h(px(78.))
+                    .flex_shrink_0()
+                    .with_animation(("mouse-info", reveal), transition(320), |card, t| {
+                        card.relative().left(px(-10. * (1. - t))).opacity(t)
+                    }),
+            )
             .child(div().h(px(1.)).bg(rgb(BUTTON)).my_1());
         let mut nav = column()
             .gap_1()
@@ -865,7 +990,8 @@ impl Render for Hub {
             }
             let hover = self.hovered_page == Some(page);
             nav = nav.child(
-                control(cx, format!("nav{page:?}"), false, Action::Page(page))
+                clickable(cx, format!("nav{page:?}"), false, Action::Page(page))
+                    .rounded_md()
                     .on_hover(cx.listener(move |hub, over: &bool, _, cx| {
                         if *over {
                             hub.hovered_page = Some(page);
@@ -877,7 +1003,7 @@ impl Render for Hub {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(controls::menu_icon(page))
+                    .child(controls::menu_icon(page, active))
                     .child(page_name(page))
                     .text_base()
                     .h(px(48.))
@@ -889,8 +1015,16 @@ impl Render for Hub {
                             let t = t.clamp(0., 1.);
                             item.pl(px(GUTTER + t * 4.))
                                 .bg(Rgba::interpolate(
-                                    rgb(if active { 0x393c30 } else { SIDE }),
-                                    rgb(if active { 0x444834 } else { 0x2a2a2a }),
+                                    rgb(if active {
+                                        mix(BUTTON, accent(), 6)
+                                    } else {
+                                        SIDE
+                                    }),
+                                    rgb(if active {
+                                        mix(BUTTON, accent(), 12)
+                                    } else {
+                                        0x2a2a2a
+                                    }),
                                     t,
                                 ))
                                 .text_color(Rgba::interpolate(
@@ -909,7 +1043,7 @@ impl Render for Hub {
                     .left_0()
                     .w(px(3.))
                     .rounded_full()
-                    .bg(rgb(ACCENT))
+                    .bg(rgb(accent()))
                     .with_spring(
                         "section-marker",
                         gpui::SpringAnimation::new(gpui::SpringConfig::new(740., 46., 1.))
@@ -922,23 +1056,16 @@ impl Render for Hub {
                     ),
             );
         }
-        side = side.child(nav);
-        match &self.tray {
-            Ok(_) => {
-                side = side.child(button(
-                    cx,
-                    "hide",
-                    t!("Свернуть в трей", "Minimize to tray"),
-                    false,
-                    Action::Hide,
-                ))
-            }
-            Err(e) => {
-                side = side.child(note(tf!(
-                    "Трей недоступен: {e}",
-                    "System tray unavailable: {e}"
-                )))
-            }
+        side = side.child(nav.with_animation(
+            ("mouse-pages", reveal),
+            transition(300),
+            |nav, t| nav.relative().top(px(8. * (1. - t))).opacity(0.2 + 0.8 * t),
+        ));
+        if let Err(e) = &self.tray {
+            side = side.child(note(tf!(
+                "Трей недоступен: {e}",
+                "System tray unavailable: {e}"
+            )));
         }
         side = side.child(button(cx, "quit", t!("Выйти", "Quit"), false, Action::Quit));
         let header = row()
@@ -966,7 +1093,7 @@ impl Render for Hub {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(Caption(
                                 "page-title",
-                                if self.state.is_some() {
+                                if self.state.is_some() || self.page == Page::App {
                                     page_name(self.page)
                                 } else {
                                     page_name(Page::Device)
@@ -1014,21 +1141,60 @@ impl Render for Hub {
                     self.content(cx)
                         .flex_shrink_0()
                         .mb(px(GUTTER))
-                        .with_animation("enter", transition(230), |body, t| {
-                            body.opacity(0.18 + 0.82 * t).mt(px(12. * (1. - t)))
-                        }),
+                        .with_animation(
+                            ("enter", usize::from(ready && self.page == Page::Device)),
+                            transition(250),
+                            |body, t| body.opacity(0.18 + 0.82 * t).mt(px(12. * (1. - t))),
+                        ),
                 ),
         );
-        let popup = if self.exit == Exit::Confirm {
-            Some(quit_dialog(cx))
-        } else if self.update_open {
-            Some(releases::dialog(&self.updates, cx))
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(div().flex().flex_1().min_h_0().child(side).child(main))
+    }
+}
+
+impl Render for Hub {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let closing = self.update_dialog.exit_progress(window, cx);
+        self.window_icon.sync(window, accent());
+        self.power.track_dpi(
+            self.page == Page::Dpi
+                && self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.setting(Key::ActiveDpi).is_some()),
+        );
+        let show_palette = self.exit != Exit::Confirm
+            && self.update_dialog == UpdateDialog::Closed
+            && self.edit.as_ref().is_some_and(|edit| edit.picker.is_some());
+        let parts = self.parts.get_or_insert_with(|| Parts::new(cx));
+        let surface = parts.surface.clone();
+        let surface = if show_palette {
+            // Only palette pointer motion invalidates the popup; replay the unchanged
+            // window behind it instead of rebuilding the DPI controls for each sample.
+            surface
+                .cached(div().size_full().style().clone())
+                .into_any_element()
         } else {
-            self.edit.as_ref().and_then(|edit| {
-                let picker = edit.picker.as_ref()?;
-                let original = self.state.as_ref()?.setting(edit.key)?.value;
-                Some(palette::editor(edit, picker, original as u32, cx))
-            })
+            surface.into_any_element()
+        };
+        let popup = if show_palette {
+            Some(parts.palette.clone().into_any_element())
+        } else if self.exit == Exit::Confirm {
+            Some(quit_dialog(cx).into_any_element())
+        } else if self.update_dialog != UpdateDialog::Closed {
+            Some(
+                releases::dialog(&self.updates, cx)
+                    .pt(px(36. * closing))
+                    .opacity(1. - closing)
+                    .into_any_element(),
+            )
+        } else {
+            None
         };
         div()
             .relative()
@@ -1039,8 +1205,8 @@ impl Render for Hub {
             .text_color(rgb(INK))
             .text_base()
             .track_focus(&self.focus)
-            .on_mouse_move(cx.listener(|hub, e: &gpui::MouseMoveEvent, _, cx| {
-                if e.dragging() && !hub.pick_color(e.position, false, cx) && hub.drag.is_some() {
+            .on_mouse_move(cx.listener(|hub, e: &MouseMoveEvent, _, cx| {
+                if e.dragging() && hub.drag.is_some() {
                     hub.preview(e.position.x, cx);
                 }
             }))
@@ -1061,8 +1227,7 @@ impl Render for Hub {
                     cx.notify();
                 }
             }))
-            .child(header)
-            .child(div().flex().flex_1().min_h_0().child(side).child(main))
+            .child(surface)
             .when_some(popup, |window, popup| window.child(popup))
     }
 }

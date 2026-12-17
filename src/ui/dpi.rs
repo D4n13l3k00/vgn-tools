@@ -57,6 +57,163 @@ fn at_position(s: &Setting, fraction: f32) -> i32 {
     }
 }
 
+pub(super) fn visible_levels(state: &State) -> impl Iterator<Item = u8> + '_ {
+    let count = state.setting(Key::DpiCount);
+    state
+        .settings
+        .iter()
+        .filter_map(move |setting| match setting.key {
+            Key::DpiX(i) if count.is_none_or(|n| i32::from(i) < n.value) => Some(i),
+            _ => None,
+        })
+}
+
+fn sort_slots(state: &State, slots: &mut [u8], descending: bool) {
+    let axes = |i| {
+        let x = state.setting(Key::DpiX(i)).unwrap().value;
+        (x, state.setting(Key::DpiY(i)).map_or(x, |y| y.value))
+    };
+    slots.sort_by(|&a, &b| {
+        let order = axes(a).cmp(&axes(b));
+        if descending { order.reverse() } else { order }
+    });
+}
+
+fn sorted_pairs<'a>(slots: &'a [u8], sorted: &'a [u8]) -> impl Iterator<Item = (u8, u8)> + 'a {
+    sorted.iter().copied().zip(slots.iter().copied())
+}
+
+fn moved_pairs(slots: &[u8], from: u8, to: u8) -> Option<impl Iterator<Item = (u8, u8)> + '_> {
+    let from = slots.iter().position(|&i| i == from)?;
+    let to = slots.iter().position(|&i| i == to)?;
+    Some((from.min(to)..=from.max(to)).map(move |target| {
+        let source = if target == to {
+            from
+        } else if from < to {
+            target + 1
+        } else {
+            target - 1
+        };
+        (slots[source], slots[target])
+    }))
+}
+
+fn level_fields(
+    state: &State,
+    source: u8,
+    target: u8,
+) -> impl Iterator<Item = (Option<&Setting>, Option<&Setting>)> {
+    let fields: [fn(u8) -> Key; 3] = [Key::DpiX, Key::DpiY, Key::Color];
+    fields
+        .into_iter()
+        .map(move |key| (state.setting(key(source)), state.setting(key(target))))
+}
+
+fn can_reorder(state: &State, pairs: impl Iterator<Item = (u8, u8)>) -> bool {
+    pairs
+        .filter(|(source, target)| source != target)
+        .all(|(source, target)| {
+            level_fields(state, source, target).all(|(source, target)| match (source, target) {
+                (Some(source), Some(target)) => {
+                    source.value == target.value || target.accepts(source.value)
+                }
+                (None, None) => true,
+                _ => false,
+            })
+        })
+}
+
+pub(super) fn sort_options(state: &State, slots: &[u8]) -> [bool; 2] {
+    if slots.len() < 2 {
+        return [false; 2];
+    }
+    let mut sorted = slots.to_vec();
+    [false, true].map(|descending| {
+        sort_slots(state, &mut sorted, descending);
+        can_reorder(state, sorted_pairs(slots, &sorted))
+    })
+}
+
+pub(super) fn can_move(state: &State, slots: &[u8], from: u8, to: u8) -> bool {
+    from != to && moved_pairs(slots, from, to).is_some_and(|pairs| can_reorder(state, pairs))
+}
+
+fn reorder_changes(
+    state: &State,
+    pairs: impl Iterator<Item = (u8, u8)>,
+    mut local: u8,
+) -> Result<(Vec<Change>, u8)> {
+    let active = state.setting(Key::ActiveDpi);
+    let selected = active.map_or(i32::from(local), |s| s.value);
+    let mut next = None;
+    let mut changes = Vec::new();
+    for (source, target) in pairs {
+        if source == target {
+            continue;
+        }
+        for (src, dst) in level_fields(state, source, target) {
+            match (src, dst) {
+                (Some(src), Some(dst)) if src.value != dst.value => {
+                    let change = Change::Set(dst.key, src.value);
+                    state.validate(&change)?;
+                    changes.push(change);
+                }
+                (Some(_), Some(_)) | (None, None) => {}
+                _ => anyhow::bail!(t!(
+                    "У этих уровней разные наборы настроек",
+                    "These levels have different settings"
+                )),
+            }
+        }
+        if i32::from(source) == selected {
+            next = Some(target);
+        }
+    }
+    if let Some(next) = next {
+        if active.is_some() {
+            let change = Change::Set(Key::ActiveDpi, i32::from(next));
+            state.validate(&change)?;
+            changes.push(change);
+        } else {
+            local = next;
+        }
+    }
+    Ok((changes, local))
+}
+
+impl Hub {
+    pub(super) fn sort_levels(&mut self, descending: bool, cx: &mut Context<Self>) -> Result<()> {
+        let state = self.state()?;
+        let slots: Vec<_> = visible_levels(state).collect();
+        let mut sorted = slots.clone();
+        sort_slots(state, &mut sorted, descending);
+        let (changes, local) =
+            reorder_changes(state, sorted_pairs(&slots, &sorted), self.local_level)?;
+        self.apply_level_order(changes, local, cx);
+        Ok(())
+    }
+
+    pub(super) fn move_level(&mut self, from: u8, to: u8, cx: &mut Context<Self>) -> Result<()> {
+        let state = self.state()?;
+        let slots: Vec<_> = visible_levels(state).collect();
+        let pairs = moved_pairs(&slots, from, to)
+            .context(t!("Уровень DPI недоступен", "DPI level unavailable"))?;
+        let (changes, local) = reorder_changes(state, pairs, self.local_level)?;
+        self.apply_level_order(changes, local, cx);
+        Ok(())
+    }
+
+    fn apply_level_order(&mut self, changes: Vec<Change>, local: u8, cx: &mut Context<Self>) {
+        if self.local_level != local {
+            self.local_level = local;
+            self.edit = None;
+        }
+        if !changes.is_empty() {
+            self.request(false, changes, cx);
+        }
+    }
+}
+
 impl Hub {
     pub(super) fn choose(&mut self, key: Key, value: i32, cx: &mut Context<Self>) -> Result<()> {
         let changes = setting_changes(self.state()?, key, value, self.split_axes)?;
@@ -165,6 +322,133 @@ mod tests {
         );
         let fixed = Setting::choice(Key::DpiX(0), 400, &[400, 800, 1600, 3200]);
         assert_eq!(at_position(&fixed, 0.5), 1600);
+    }
+
+    fn dpi_rows(rows: &[(i32, i32, i32)]) -> State {
+        State {
+            settings: rows
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &(x, y, color))| {
+                    let i = i as u8;
+                    [
+                        Setting::range(Key::DpiX(i), x, 50, 4000, 50),
+                        Setting::range(Key::DpiY(i), y, 50, 4000, 50),
+                        Setting::range(Key::Color(i), color, 0, 0xffffff, 1),
+                    ]
+                })
+                .collect(),
+            ..State::default()
+        }
+    }
+
+    fn apply_rows(state: &mut State, changes: Vec<Change>) {
+        for change in changes {
+            let Change::Set(key, value) = change else {
+                panic!("expected a setting change");
+            };
+            let setting = state.settings.iter_mut().find(|s| s.key == key).unwrap();
+            assert_ne!(setting.value, value, "redundant write to {key:?}");
+            setting.value = value;
+        }
+    }
+
+    fn rows(state: &State) -> Vec<(i32, i32, i32)> {
+        state
+            .settings
+            .iter()
+            .filter_map(|s| {
+                let Key::DpiX(i) = s.key else { return None };
+                Some((
+                    s.value,
+                    state.setting(Key::DpiY(i)).unwrap().value,
+                    state.setting(Key::Color(i)).unwrap().value,
+                ))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sorting_is_stable_in_both_directions_and_keeps_the_active_level() {
+        let high = (1600, 400, 0x008877);
+        let low = (800, 400, 0x880077);
+        let first = (800, 800, 0x887700);
+        let second = (800, 800, 0x770088);
+        let disabled = (400, 400, 0x778800);
+        for (descending, expected, active) in [
+            (false, [low, first, second, high, disabled], 1),
+            (true, [high, first, second, low, disabled], 1),
+        ] {
+            let mut state = dpi_rows(&[first, high, low, second, disabled]);
+            state
+                .settings
+                .push(Setting::range(Key::DpiCount, 4, 1, 5, 1));
+            state
+                .settings
+                .push(Setting::range(Key::ActiveDpi, 0, 0, 3, 1));
+            let slots: Vec<_> = visible_levels(&state).collect();
+            let mut sorted = slots.clone();
+            sort_slots(&state, &mut sorted, descending);
+            let (changes, _) = reorder_changes(&state, sorted_pairs(&slots, &sorted), 0).unwrap();
+            apply_rows(&mut state, changes);
+            assert_eq!(rows(&state), expected);
+            assert_eq!(state.setting(Key::ActiveDpi).unwrap().value, active);
+            assert_eq!(state.setting(Key::DpiCount).unwrap().value, 4);
+        }
+    }
+
+    #[test]
+    fn moving_a_level_shifts_its_neighbors_and_follows_local_selection() {
+        let a = (400, 400, 1);
+        let b = (800, 400, 2);
+        let c = (1600, 800, 3);
+        let d = (3200, 1600, 4);
+        let mut state = dpi_rows(&[a, b, c, d]);
+        let slots: Vec<_> = visible_levels(&state).collect();
+        let (changes, local) =
+            reorder_changes(&state, moved_pairs(&slots, 0, 2).unwrap(), 1).unwrap();
+        apply_rows(&mut state, changes);
+        assert_eq!(rows(&state), [b, c, a, d]);
+        assert_eq!(local, 0);
+
+        let (changes, local) =
+            reorder_changes(&state, moved_pairs(&slots, 3, 0).unwrap(), local).unwrap();
+        apply_rows(&mut state, changes);
+        assert_eq!(rows(&state), [d, b, c, a]);
+        assert_eq!(local, 1);
+    }
+
+    #[test]
+    fn reordering_uses_only_available_fields_and_rejects_incompatible_slots() {
+        let mut state = State {
+            settings: vec![
+                Setting::choice(Key::DpiX(1), 800, &[400, 800]),
+                Setting::choice(Key::DpiX(3), 400, &[400, 800]),
+                Setting::range(Key::DpiCount, 4, 1, 5, 1),
+                Setting::choice(Key::DpiX(4), 1600, &[1600]),
+            ],
+            ..State::default()
+        };
+        let slots: Vec<_> = visible_levels(&state).collect();
+        assert!(moved_pairs(&slots, 1, 4).is_none());
+        let plan = |state: &State| reorder_changes(state, moved_pairs(&slots, 1, 3).unwrap(), 1);
+        let (changes, local) = plan(&state).unwrap();
+        assert!(matches!(
+            changes.as_slice(),
+            [
+                Change::Set(Key::DpiX(1), 400),
+                Change::Set(Key::DpiX(3), 800)
+            ]
+        ));
+        assert_eq!(local, 3);
+
+        state.settings[1] = Setting::choice(Key::DpiX(3), 400, &[400, 1600]);
+        assert!(plan(&state).is_err());
+        state.settings[1] = Setting::choice(Key::DpiX(3), 400, &[400, 800]);
+        state
+            .settings
+            .push(Setting::range(Key::DpiY(1), 800, 50, 4000, 50));
+        assert!(plan(&state).is_err());
     }
 }
 

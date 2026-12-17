@@ -402,6 +402,10 @@ fn magnetic_write(link: &Link, key: Key, value: i32) -> Result<()> {
     link.send(LONG, &data)
 }
 
+pub fn active_dpi(link: &Link) -> Result<u8> {
+    Ok(dpi(link)?[1])
+}
+
 pub fn power(link: &Link) -> Result<(Option<u8>, bool)> {
     if link.receiver && query::<63>(link, SHORT, &[0x03], None, 7)?[6] != 1 {
         return Ok((None, false));

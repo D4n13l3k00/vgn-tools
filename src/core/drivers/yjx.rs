@@ -320,6 +320,13 @@ fn reset(link: &Link, caps: &Capabilities) -> Result<()> {
     Ok(())
 }
 
+pub fn active_dpi(link: &Link) -> Result<u8> {
+    let reply = query(link, GET_PERFORMANCE, 46)?;
+    let p = &reply[HEADER_SIZE..];
+    stages(p)?;
+    Ok(p[4] - 1)
+}
+
 pub fn power(link: &Link) -> Result<(Option<u8>, bool)> {
     let battery = if link.receiver {
         let online = query(link, MOUSE_ONLINE, 1)?;

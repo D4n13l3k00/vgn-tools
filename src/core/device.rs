@@ -97,6 +97,19 @@ macro_rules! dispatch {
 }
 
 impl Link {
+    pub(super) fn read_report(&self, buf: &mut [u8], timeout_ms: i32) -> Result<usize> {
+        self.device.read_timeout(buf, timeout_ms).with_context(|| {
+            t!(
+                "Не удалось прочитать HID-отчёт",
+                "Could not read the HID report"
+            )
+        })
+    }
+
+    pub(super) fn active_dpi(&self) -> Result<u8> {
+        dispatch!(self, active_dpi)
+    }
+
     pub fn power(&self) -> Result<(Option<u8>, bool)> {
         dispatch!(self, power)
     }
@@ -122,15 +135,7 @@ impl Link {
     }
     pub fn recv(&self, timeout_ms: i32) -> Result<(u8, Vec<u8>)> {
         let mut buf = [0; 1024];
-        let n = self
-            .device
-            .read_timeout(&mut buf, timeout_ms)
-            .with_context(|| {
-                t!(
-                    "Не удалось прочитать HID-отчёт",
-                    "Could not read the HID report"
-                )
-            })?;
+        let n = self.read_report(&mut buf, timeout_ms)?;
         if n == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,

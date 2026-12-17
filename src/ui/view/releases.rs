@@ -15,15 +15,14 @@ pub(super) fn badge(state: &Updates, cx: &Context<Hub>) -> Div {
         _ => version,
     };
     row().child(
-        button(
+        pill(
             cx,
             "updates",
-            caption,
             matches!(state, Updates::Available(_)),
             Action::ShowUpdates,
         )
         .py_1()
-        .rounded_full(),
+        .child(caption),
     )
 }
 

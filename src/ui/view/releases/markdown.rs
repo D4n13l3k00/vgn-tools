@@ -36,7 +36,7 @@ impl Block {
             })
             .when(self.quote, |d| {
                 d.border_l_2()
-                    .border_color(rgb(ACCENT))
+                    .border_color(rgb(accent()))
                     .pl_3()
                     .text_color(rgb(MUTED))
             })
@@ -113,7 +113,7 @@ fn parse(markdown: &str) -> Vec<Block> {
                                 && !dest_url.contains(char::is_control) =>
                         {
                             link = Some((block.text.len(), dest_url.into_string()));
-                            style.color = Some(rgb(ACCENT).into());
+                            style.color = Some(rgb(accent()).into());
                             style.underline = Some(Default::default());
                         }
                         _ => {}

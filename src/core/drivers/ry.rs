@@ -274,6 +274,12 @@ fn early_pro_max(pid: u16, version: u16) -> bool {
     matches!(pid, 4100 | 6660) && version < 0x0812
 }
 
+pub fn active_dpi(link: &Link) -> Result<u8> {
+    let ry = Ry(link);
+    ry.init()?;
+    Ok(ry.dpi_data(ry.config()?[8])?[2])
+}
+
 pub fn power(link: &Link) -> Result<(Option<u8>, bool)> {
     let ry = Ry(link);
     ry.init()?;

@@ -23,6 +23,7 @@ impl Tray {
         level: Option<u8>,
         charging: bool,
         prefs: &super::battery::Preferences,
+        accent: u32,
     ) -> Result<()> {
         let label = match level {
             Some(n) => format!(
@@ -38,8 +39,8 @@ impl Tray {
         self.status.set_text(&label);
         self.icon.set_tooltip(Some(label))?;
         let image = match level.filter(|_| prefs.percentage) {
-            Some(n) => Icon::from_rgba(digits(n, charging, prefs.low(n)), 32, 32)?,
-            None => logo()?,
+            Some(n) => Icon::from_rgba(digits(n, charging, prefs.low(n), accent), 32, 32)?,
+            None => logo(accent)?,
         };
         self.icon.set_icon(Some(image))?;
         Ok(())
@@ -47,7 +48,7 @@ impl Tray {
 }
 
 // Draw a 3×5 font at integer scales so the shell can downsample to 16 px.
-fn digits(level: u8, charging: bool, low: bool) -> Vec<u8> {
+fn digits(level: u8, charging: bool, low: bool, accent: u32) -> Vec<u8> {
     const DIGITS: [[u8; 5]; 10] = [
         [7, 5, 5, 5, 7],
         [2, 6, 2, 2, 7],
@@ -64,12 +65,14 @@ fn digits(level: u8, charging: bool, low: bool) -> Vec<u8> {
     let scale = if level == 100 { 2 } else { 4 };
     let left = (32 - (4 * text.len() - 1) * scale) / 2;
     let mut rgba = [20, 20, 20, 255].repeat(32 * 32);
-    let color = if charging {
+    let [_, r, g, b] = accent.to_be_bytes();
+    let color = [r, g, b, 255];
+    let bar = if charging {
         [107, 234, 255, 255]
     } else if low {
         [255, 108, 75, 255]
     } else {
-        [192, 223, 22, 255]
+        color
     };
     for (i, digit) in text.bytes().enumerate() {
         for (row, bits) in DIGITS[(digit - b'0') as usize].iter().enumerate() {
@@ -91,13 +94,13 @@ fn digits(level: u8, charging: bool, low: bool) -> Vec<u8> {
     for y in 27..30 {
         for x in 2..2 + 28 * usize::from(level) / 100 {
             let at = (32 * y + x) * 4;
-            rgba[at..at + 4].copy_from_slice(&color);
+            rgba[at..at + 4].copy_from_slice(&bar);
         }
     }
     rgba
 }
 
-pub fn install(tx: Sender<Event>) -> Result<Tray> {
+pub fn install(tx: Sender<Event>, accent: u32) -> Result<Tray> {
     let status = MenuItem::new("VGN Tools", false, None);
     let show = MenuItem::with_id(
         "show",
@@ -117,7 +120,7 @@ pub fn install(tx: Sender<Event>) -> Result<Tray> {
         .with_tooltip("VGN Tools")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_icon(logo()?)
+        .with_icon(logo(accent)?)
         .build()?;
     let events = tx.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
@@ -143,13 +146,10 @@ pub fn install(tx: Sender<Event>) -> Result<Tray> {
     Ok(Tray { icon, status })
 }
 
-fn logo() -> Result<Icon> {
-    let image = &*crate::ICON;
-    Ok(Icon::from_rgba(
-        image.as_raw().clone(),
-        image.width(),
-        image.height(),
-    )?)
+fn logo(accent: u32) -> Result<Icon> {
+    let image = super::icon::logo(accent);
+    let (width, height) = image.dimensions();
+    Ok(Icon::from_rgba(image.into_raw(), width, height)?)
 }
 
 #[cfg(test)]
@@ -164,14 +164,20 @@ mod tests {
                 .filter(|p| p[0] != p[1])
                 .count()
         };
-        let empty = digits(0, false, true);
-        let low = digits(10, false, true);
-        let full = digits(100, true, false);
+        let accent = 0xff80bf;
+        let empty = digits(0, false, true, accent);
+        let low = digits(10, false, true, accent);
+        let full = digits(100, true, false, accent);
         assert_eq!((bar(&empty), bar(&low), bar(&full)), (0, 2, 28));
         let lit = |pixels: &[u8], x: usize| pixels[(4 * 32 + x) * 4] > 20;
         assert!(lit(&empty, 10) && !lit(&empty, 2));
         assert!(lit(&full, 7) && lit(&full, 13) && lit(&full, 21));
-        assert_ne!(low, digits(10, true, true));
-        assert_ne!(low, digits(10, false, false));
+        let normal = digits(10, false, false, accent);
+        let charging = digits(10, true, true, accent);
+        for pixels in [&low, &normal, &charging] {
+            assert_eq!(&pixels[(4 * 32 + 6) * 4..][..4], &[255, 128, 191, 255]);
+        }
+        assert_ne!(low, charging);
+        assert_ne!(low, normal);
     }
 }

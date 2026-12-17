@@ -10,10 +10,11 @@ pub(super) enum Page {
     Profiles,
     Device,
     Battery,
+    App,
 }
 
 impl Page {
-    pub(super) const ALL: [Self; 8] = [
+    pub(super) const ALL: [Self; 9] = [
         Self::Dpi,
         Self::Sensor,
         Self::Lighting,
@@ -22,6 +23,7 @@ impl Page {
         Self::Profiles,
         Self::Device,
         Self::Battery,
+        Self::App,
     ];
 
     pub(super) fn for_key(key: Key) -> Self {
@@ -44,7 +46,7 @@ impl Page {
 
     fn available(self, state: &State) -> bool {
         match self {
-            Self::Device => true,
+            Self::Device | Self::App => true,
             Self::Battery => state.battery.is_some(),
             Self::Buttons => !state.buttons.is_empty(),
             Self::Macros => state.macros && !state.buttons.is_empty(),
@@ -55,6 +57,9 @@ impl Page {
 }
 impl Hub {
     pub(super) fn ensure_page(&mut self) {
+        if self.page == Page::App {
+            return;
+        }
         let Some(state) = self.state.as_ref() else {
             self.page = Page::Dpi;
             return;
@@ -74,7 +79,11 @@ impl Hub {
     }
 
     pub(super) fn has_page(&self, page: Page) -> bool {
-        self.state.as_ref().is_some_and(|s| page.available(s))
+        page == Page::App
+            || self
+                .state
+                .as_ref()
+                .map_or(page == Page::Device, |s| page.available(s))
     }
 }
 
@@ -94,14 +103,20 @@ mod tests {
                 .filter(|p| p.available(s))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(visible(&state), [Page::Device]);
+        assert_eq!(visible(&state), [Page::Device, Page::App]);
         state
             .settings
             .push(Setting::range(Key::Color(0), 0xabcdef, 0, 0xffffff, 1));
         state.buttons.push(Binding::Mouse(1));
         assert_eq!(
             visible(&state),
-            [Page::Dpi, Page::Buttons, Page::Profiles, Page::Device]
+            [
+                Page::Dpi,
+                Page::Buttons,
+                Page::Profiles,
+                Page::Device,
+                Page::App
+            ]
         );
         state.macros = true;
         state.battery = Some(0);

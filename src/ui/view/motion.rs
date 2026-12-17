@@ -2,6 +2,37 @@ use super::*;
 use gpui::{App, RenderOnce};
 use std::time::Instant;
 
+// Draw behind the content so a hover never replaces a selection or a color sample.
+#[derive(gpui::IntoElement)]
+pub(super) struct Hover {
+    pub round: bool,
+}
+
+impl RenderOnce for Hover {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hovered = window.use_state(cx, |_, _| false);
+        let spring = controls::selection_spring(*hovered.read(cx));
+        div()
+            .id("hover")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .rounded_md()
+            .when(self.round, |layer| layer.rounded_full())
+            .on_hover(move |over, _, cx| {
+                hovered.update(cx, |value, cx| {
+                    *value = *over;
+                    cx.notify();
+                });
+            })
+            .with_spring("hover-fade", spring, |layer, t| {
+                layer.bg(rgb(INK).opacity(0.11 * t.clamp(0., 1.)))
+            })
+    }
+}
+
 // Only the incoming text participates in layout, so a change never adds a row.
 #[derive(gpui::IntoElement)]
 pub(super) struct Caption(pub &'static str, pub SharedString);

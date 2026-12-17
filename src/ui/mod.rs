@@ -1,9 +1,11 @@
 mod art;
 mod color;
 mod dpi;
+pub(crate) mod icons;
 mod keys;
 mod navigation;
 mod power;
+mod settings;
 mod updates;
 mod view;
 
@@ -20,9 +22,10 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{ClipboardItem, Context, FocusHandle, KeyDownEvent, Window, prelude::*};
 use keys::Recorder;
 use navigation::Page;
+use settings::{APP_ACCENT, Settings};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use updates::Updates;
+use updates::{UpdateDialog, Updates};
 
 #[derive(Clone)]
 enum Action {
@@ -34,6 +37,10 @@ enum Action {
     ReleasePage,
     CloseUpdates,
     Finish(&'static str),
+    Startup,
+    CloseToTray(bool),
+    AutomaticUpdates,
+    Accent(u32),
     Percentage,
     Alerts,
     Threshold(i8),
@@ -45,7 +52,6 @@ enum Action {
     Quit,
     ConfirmQuit,
     CancelQuit,
-    Hide,
     Cancel,
     Confirm,
     Edit(Key),
@@ -53,6 +59,10 @@ enum Action {
     Step(Key, i32),
     SplitAxes(u8, bool),
     LocalLevel(u8),
+    SortLevels(bool),
+    MoveLevel(u8, u8),
+    Gradient,
+    GradientEnd(bool),
     Choose(Key, i32),
     Accept,
     Button(usize),
@@ -88,9 +98,11 @@ struct Edit {
 pub struct Hub {
     pub focus: FocusHandle,
     tray: Result<Tray>,
+    window_icon: crate::desktop::icon::WindowIcon,
     power: power::Power,
+    settings: Settings,
     updates: Updates,
-    update_open: bool,
+    update_dialog: UpdateDialog,
     io: Arc<Mutex<()>>,
     devices: Vec<Device>,
     selected: usize,
@@ -99,13 +111,15 @@ pub struct Hub {
     page: Page,
     hovered_page: Option<Page>,
     preview_hovered: bool,
-    refresh_hovered: bool,
+    refresh_click: u64,
     // Only errors, active writes and feedback for explicit file operations.
     status: String,
     error: bool,
     busy: bool,
     exit: Exit,
     edit: Option<Edit>,
+    gradient: Option<color::Gradient>,
+    parts: Option<view::Parts>,
     split_axes: bool,
     local_level: u8,
     drag: Option<(Key, gpui::Bounds<gpui::Pixels>)>,
@@ -122,13 +136,19 @@ impl Hub {
         self.tray.is_ok()
     }
 
-    pub fn new(tray: Result<Tray>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        tx: async_channel::Sender<crate::desktop::tray::Event>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = Settings::load();
         let mut hub = Self {
+            settings,
             focus: cx.focus_handle(),
-            tray,
+            tray: crate::desktop::tray::install(tx, settings::accent()),
+            window_icon: Default::default(),
             power: power::Power::load(),
             updates: Updates::Idle,
-            update_open: false,
+            update_dialog: UpdateDialog::Closed,
             io: Arc::new(Mutex::new(())),
             devices: vec![],
             selected: 0,
@@ -137,12 +157,14 @@ impl Hub {
             page: Page::Dpi,
             hovered_page: None,
             preview_hovered: false,
-            refresh_hovered: false,
+            refresh_click: 0,
             status: String::new(),
             error: false,
             busy: false,
             exit: Exit::Running,
             edit: None,
+            gradient: None,
+            parts: None,
             split_axes: false,
             local_level: 0,
             drag: None,
@@ -154,9 +176,8 @@ impl Hub {
             files: vec![],
         };
         hub.scan(cx);
-        Self::schedule_power(cx);
         if std::env::args_os().any(|a| a == "--rolled-back") {
-            hub.update_open = true;
+            hub.update_dialog = UpdateDialog::Open;
             hub.updates = Updates::Failed(
                 t!(
                     "Новая версия не запустилась. Восстановили предыдущую.",
@@ -182,12 +203,21 @@ impl Hub {
             cx.quit();
         }
     }
-    pub fn window_closed(&mut self) {
+    pub fn window_closed(&mut self, cx: &mut Context<Self>) {
+        self.window_icon = Default::default();
+        if matches!(self.update_dialog, UpdateDialog::Closing(_)) {
+            self.update_dialog = UpdateDialog::Closed;
+        }
+        self.power.track_dpi(false);
         self.stop_capture();
         self.hovered_page = None;
         self.preview_hovered = false;
-        self.refresh_hovered = false;
-        if self.exit == Exit::Confirm {
+        self.refresh_click = 0;
+        self.parts = None;
+        if !self.settings.close_to_tray {
+            self.exit = Exit::AfterIo;
+            self.finish_quit(cx);
+        } else if self.exit == Exit::Confirm {
             self.exit = Exit::Running;
         }
     }
@@ -205,6 +235,7 @@ impl Hub {
     fn cancel(&mut self) {
         self.stop_capture();
         self.edit = None;
+        self.gradient = None;
         self.pending.clear();
     }
     fn fail(&mut self, e: anyhow::Error) {
@@ -212,7 +243,7 @@ impl Hub {
         self.status = format!("{e:#}");
     }
     pub fn scan(&mut self, cx: &mut Context<Self>) {
-        if !self.busy && !self.update_open && self.pending.is_empty() {
+        if !self.busy && self.update_dialog == UpdateDialog::Closed && self.pending.is_empty() {
             self.request(true, Vec::new(), cx);
         }
     }
@@ -230,6 +261,7 @@ impl Hub {
             .map(|s| s.value);
         let writing = !changes.is_empty();
         self.cancel();
+        self.power.stop();
         self.busy = true;
         self.error = false;
         self.status.clear();
@@ -303,6 +335,7 @@ impl Hub {
                     }
                 }
                 hub.show_power(cx);
+                hub.schedule_power(cx);
                 hub.finish_quit(cx);
                 cx.notify();
             });
@@ -346,7 +379,16 @@ impl Hub {
         };
         Ok(())
     }
+    fn apply_accent(&mut self, color: u32, cx: &mut Context<Self>) -> Result<()> {
+        self.settings.set_accent(color)?;
+        self.show_power(cx);
+        Ok(())
+    }
+
     fn accept(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        if self.gradient.is_some() {
+            return self.apply_gradient(cx);
+        }
         let edit = self
             .edit
             .as_ref()
@@ -361,14 +403,14 @@ impl Hub {
                 .parse()
                 .context(t!("Введите целое число", "Enter a whole number"))?
         };
+        if edit.key == APP_ACCENT {
+            self.apply_accent(value as u32, cx)?;
+            self.edit = None;
+            return Ok(());
+        }
         self.choose(edit.key, value, cx)
     }
-    fn handle(
-        &mut self,
-        action: Action,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
+    fn handle(&mut self, action: Action, cx: &mut Context<Self>) -> Result<()> {
         use Action::*;
         if matches!(action, Quit) {
             self.request_quit(cx);
@@ -385,10 +427,13 @@ impl Hub {
             }
             return Ok(());
         }
-        if self.update_open {
+        if matches!(self.update_dialog, UpdateDialog::Closing(_)) {
+            return Ok(());
+        }
+        if self.update_dialog == UpdateDialog::Open {
             match action {
                 CloseUpdates if !matches!(self.updates, Updates::Installing) => {
-                    self.update_open = false
+                    self.update_dialog.close()
                 }
                 CheckUpdates => self.check_updates(cx),
                 InstallUpdate if !self.busy => self.install_update(None, cx),
@@ -402,20 +447,31 @@ impl Hub {
             }
             return Ok(());
         }
-        if matches!(action, Hide) {
-            window.remove_window();
-            return Ok(());
-        }
         if self.busy {
             return Ok(());
         }
         self.error = false;
         self.status.clear();
         match action {
-            Scan => self.scan(cx),
+            Scan => {
+                self.refresh_click += 1;
+                self.scan(cx);
+            }
+            Startup => self.settings.toggle_startup()?,
+            CloseToTray(enabled) => self.settings.set_close_to_tray(enabled)?,
+            AutomaticUpdates => {
+                self.settings.toggle_updates()?;
+                if self.settings.auto_update {
+                    self.check_updates(cx);
+                }
+            }
+            Accent(rgb) => self.apply_accent(rgb, cx)?,
             ShowUpdates => {
                 self.stop_capture();
-                self.update_open = true;
+                self.update_dialog = UpdateDialog::Open;
+                if crate::desktop::update::REPO.is_some() {
+                    self.check_updates(cx);
+                }
             }
             CloseUpdates | CheckUpdates | InstallUpdate | SaveUpdate | ReleasePage => {
                 unreachable!()
@@ -445,6 +501,9 @@ impl Hub {
                 );
                 self.cancel();
                 self.page = page;
+                if page == navigation::Page::App {
+                    self.settings.refresh_startup();
+                }
                 self.preview_hovered = false;
                 self.refresh_files()?;
             }
@@ -457,7 +516,11 @@ impl Hub {
                 self.request(false, changes, cx);
             }
             Edit(key) => {
-                let value = self.setting(key)?.value;
+                let value = if key == APP_ACCENT {
+                    self.settings.accent as i32
+                } else {
+                    self.setting(key)?.value
+                };
                 self.edit = Some(self::Edit {
                     key,
                     input: if is_color(key) {
@@ -485,6 +548,10 @@ impl Hub {
                 let next = value.saturating_add(delta).clamp(s.min, s.max);
                 self.choose(key, next, cx)?;
             }
+            SortLevels(descending) => self.sort_levels(descending, cx)?,
+            MoveLevel(from, to) => self.move_level(from, to, cx)?,
+            Gradient => self.begin_gradient()?,
+            GradientEnd(last) => self.gradient_end(last)?,
             LocalLevel(i) => {
                 self.local_level = i;
                 self.split_axes = false;
@@ -619,17 +686,17 @@ impl Hub {
             Reset => self.stage(vec![Change::Reset])?,
             Pair => self.stage(vec![Change::Pair])?,
             Hub => cx.open_url("https://hub.vgnlab.com/#/"),
-            Quit | ConfirmQuit | CancelQuit | Hide => unreachable!(),
+            Quit | ConfirmQuit | CancelQuit => unreachable!(),
         }
         Ok(())
     }
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.exit == Exit::Confirm || self.update_open {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exit == Exit::Confirm || self.update_dialog != UpdateDialog::Closed {
             if event.keystroke.key == "escape" {
                 if self.exit == Exit::Confirm {
                     self.exit = Exit::Running;
                 } else if !matches!(self.updates, Updates::Installing) {
-                    self.update_open = false;
+                    self.update_dialog.close();
                 }
                 cx.notify();
             }
@@ -640,6 +707,15 @@ impl Hub {
         }
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
+        if key == "tab" && self.page == Page::Dpi && self.edit.is_none() && self.pending.is_empty()
+        {
+            if stroke.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            return;
+        }
         let result = if key == "escape" {
             self.cancel();
             self.status.clear();
@@ -708,7 +784,10 @@ impl Hub {
 }
 
 fn is_color(key: Key) -> bool {
-    matches!(key, Key::Color(_) | Key::Extra("Цвет подсветки приёмника"))
+    matches!(
+        key,
+        APP_ACCENT | Key::Color(_) | Key::Extra("Цвет подсветки приёмника")
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

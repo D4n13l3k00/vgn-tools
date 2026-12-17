@@ -50,22 +50,10 @@ impl Hub {
                 .child(note(t!("Цвет корпуса", "Shell color")));
             for (i, skin) in options.iter().enumerate() {
                 strip = strip.child(
-                    div()
-                        .id(skin.name)
-                        .cursor_pointer()
-                        .rounded_md()
+                    control(cx, skin.name, false, Action::Finish(skin.name))
                         .py_1()
                         .px_2()
-                        .bg(rgb(BUTTON))
                         .border_1()
-                        .active(|d| d.bg(rgb(0x252525)))
-                        .hover(|d| d.bg(rgb(0x505050)))
-                        .on_click(cx.listener(move |hub, _, window, cx| {
-                            if let Err(e) = hub.handle(Action::Finish(skin.name), window, cx) {
-                                hub.fail(e);
-                            }
-                            cx.notify();
-                        }))
                         .child(mouse(skin, 30.))
                         .with_spring(
                             ("finish-selection", i),
@@ -73,7 +61,7 @@ impl Hub {
                             |swatch, t| {
                                 swatch.border_color(Rgba::interpolate(
                                     rgb(BUTTON),
-                                    rgb(ACCENT),
+                                    rgb(accent()),
                                     t.clamp(0., 1.),
                                 ))
                             },
@@ -97,7 +85,7 @@ impl Hub {
         } else if self.power.prefs.low(n) {
             RED
         } else {
-            ACCENT
+            accent()
         };
         let meter = div()
             .w(px(32.))
@@ -217,8 +205,8 @@ impl Hub {
                     })
                     .child(switch("alerts", t!("Уведомления о низком заряде", "Low battery alerts"), prefs.notifications, Action::Alerts))
                     .child(note(t!(
-                        "VGN Tools проверяет заряд выбранной мыши каждые 30 секунд, даже в трее.",
-                        "VGN Tools checks the selected mouse’s battery every 30 seconds, even in the tray."
+                        "Заряд обновляется и в трее. Если мышь спит, процент появится, когда она проснётся.",
+                        "Battery monitoring continues in the tray. If the mouse is asleep, the percentage returns when it wakes."
                     ))),
             )
             .child(
@@ -258,7 +246,7 @@ impl Hub {
                 .rounded_lg()
                 .bg(gpui::linear_gradient(
                     105.,
-                    gpui::linear_color_stop(rgb(0x2d3025), 0.),
+                    gpui::linear_color_stop(rgb(mix(PANEL, accent(), 9)), 0.),
                     gpui::linear_color_stop(rgb(PANEL), 0.8),
                 ))
                 .justify_center()
@@ -290,14 +278,14 @@ impl Hub {
                                             .left(px((125. - width) * 0.5))
                                             .top(px(-5. * t))
                                             .child(
-                                                img(skin.base.clone())
+                                                img(skin.top.clone())
                                                     .absolute()
                                                     .w(px(width))
                                                     .h(px(185. + 9. * t))
                                                     .opacity(1. - t),
                                             )
                                             .child(
-                                                img(skin.top.clone())
+                                                img(skin.base.clone())
                                                     .absolute()
                                                     .w(px(width))
                                                     .h(px(185. + 9. * t))
@@ -323,7 +311,7 @@ impl Hub {
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(34.))
-                                    .text_color(rgb(ACCENT))
+                                    .text_color(rgb(accent()))
                                     .child(motion::DpiReading(dpi.into())),
                             )
                             .child(title("DPI")),
@@ -370,12 +358,15 @@ impl Hub {
                 .h(px(52.))
                 .py_1()
                 .border_1()
-                .border_color(rgb(if selected { ACCENT } else { BUTTON }))
-                .bg(rgb(if selected { 0x30351e } else { 0x2d2d2d }))
-                .active(|d| d.bg(rgb(0x232323)))
+                .border_color(rgb(if selected { accent() } else { BUTTON }))
+                .bg(rgb(if selected {
+                    mix(PANEL, accent(), 11)
+                } else {
+                    0x2d2d2d
+                }))
                 .child(
                     div()
-                        .text_color(rgb(if selected { ACCENT } else { INK }))
+                        .text_color(rgb(if selected { accent() } else { INK }))
                         .child(button_name(i)),
                 )
                 .child(note(keys::describe(binding)).truncate());
@@ -385,7 +376,7 @@ impl Hub {
             };
             let point = 186. + x;
             let edge = if left { 156. } else { 378. };
-            let color = rgb(if selected { ACCENT } else { MUTED });
+            let color = rgb(if selected { accent() } else { MUTED });
             diagram = diagram
                 .child(
                     div()
@@ -403,15 +394,13 @@ impl Hub {
                         .top(px(y - 26.)),
                 )
                 .child(
-                    control(cx, format!("point{i}"), selected, Action::Button(i))
+                    pill(cx, format!("point{i}"), selected, Action::Button(i))
                         .absolute()
                         .left(px(point - 7.))
                         .top(px(y - 7.))
                         .size(px(14.))
                         .p_0()
-                        .rounded_full()
                         .border_2()
-                        .active(|d| d.bg(rgb(0x232323)))
                         .border_color(color),
                 );
         }

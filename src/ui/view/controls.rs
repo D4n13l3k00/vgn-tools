@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{
-    Image, ImageFormat, Interpolate, MouseButton, Rgba, SpringAnimation, SpringConfig, img,
+    Image, ImageFormat, Interpolate, MouseButton, Rgba, Role, SpringAnimation, SpringConfig, img,
     relative,
 };
 use std::{
@@ -9,22 +9,23 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-macro_rules! png {
-    ($path:literal) => {{
-        static IMAGE: LazyLock<Arc<Image>> = LazyLock::new(|| {
-            Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!(concat!("../../../assets/", $path, ".png")).to_vec(),
-            ))
-        });
-        img(IMAGE.clone())
-    }};
-}
+static WORDMARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../../../assets/wordmark.png").to_vec(),
+    ))
+});
 
 pub(super) fn brand() -> Div {
     row()
-        .child(png!("vgn").size(px(28.)))
-        .child(png!("wordmark").w(px(65.)).h(px(20.)))
+        .child(
+            div()
+                .size(px(28.))
+                .rounded_full()
+                .bg(rgb(accent()))
+                .child(gpui::svg().path("vgn-mark").size_full().text_color(rgb(0))),
+        )
+        .child(img(WORDMARK.clone()).w(px(65.)).h(px(20.)))
         .child(
             div()
                 .mt(px(1.))
@@ -35,42 +36,32 @@ pub(super) fn brand() -> Div {
         )
 }
 
-pub(super) fn menu_icon(page: Page) -> impl IntoElement {
-    match page {
-        Page::Dpi => png!("nav/dpi"),
-        Page::Sensor => png!("nav/sensor"),
-        Page::Buttons => png!("nav/buttons"),
-        Page::Lighting => png!("nav/light"),
-        Page::Device => png!("nav/device"),
-        Page::Profiles => png!("nav/profiles"),
-        Page::Macros => png!("nav/macros"),
-        Page::Battery => png!("nav/battery"),
-    }
-    .size(px(20.))
-    .flex_shrink_0()
+pub(super) fn menu_icon(page: Page, active: bool) -> gpui::Svg {
+    let name = match page {
+        Page::Dpi => "dpi",
+        Page::Sensor => "sensor",
+        Page::Buttons => "buttons",
+        Page::Lighting => "lighting",
+        Page::Device => "device",
+        Page::Profiles => "profiles",
+        Page::Macros => "macros",
+        Page::Battery => "battery",
+        Page::App => "settings",
+    };
+    gpui::svg()
+        .path(name)
+        .text_color(rgb(if active { accent() } else { INK }))
+        .size_5()
+        .flex_shrink_0()
 }
 
 impl Hub {
     pub(super) fn refresh_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        let icon = gpui::svg()
-            .data(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M20 5v6h-6 M20 11a8 8 0 1 0-1.6 6" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#)
-            .size_5()
-            .text_color(rgb(if self.busy { ACCENT } else { INK }));
-        let icon = if self.busy || self.refresh_hovered {
-            let animation = if self.busy {
-                Animation::new(Duration::from_millis(850))
-                    .repeat()
-                    .with_max_fps(40.)
-            } else {
-                transition(580)
-            };
+        let icon = gpui::svg().path("refresh").size_5().text_color(rgb(INK));
+        let icon = if self.refresh_click != 0 {
             icon.with_animation(
-                if self.busy {
-                    "scanning"
-                } else {
-                    "refresh-hover"
-                },
-                animation,
+                ("refresh-click", self.refresh_click),
+                transition(580),
                 |icon, t| {
                     icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
                         t * std::f32::consts::TAU,
@@ -88,10 +79,6 @@ impl Hub {
             .items_center()
             .justify_center()
             .bg(rgb(HEADER))
-            .on_hover(cx.listener(|hub, over: &bool, _, cx| {
-                hub.refresh_hovered = *over;
-                cx.notify();
-            }))
             .child(icon)
     }
 }
@@ -109,10 +96,9 @@ pub(super) fn toggle(
     checked: bool,
     action: Action,
 ) -> Stateful<Div> {
-    control(cx, id, checked, action)
+    pill(cx, id, checked, action)
         .flex()
         .items_center()
-        .rounded_full()
         .p(px(3.))
         .w(px(42.))
         .h(px(24.))
@@ -149,7 +135,7 @@ pub(super) fn rates(s: &Setting, cx: &Context<Hub>) -> Div {
             .min_w(px(70.))
             .px_1()
             .bg(rgb(PANEL))
-            .text_color(rgb(if active { ACCENT } else { INK }))
+            .text_color(rgb(if active { accent() } else { INK }))
             .child(
                 div().relative().w_full().h(px(8. + i as f32 * 6.)).child(
                     div()
@@ -165,7 +151,7 @@ pub(super) fn rates(s: &Setting, cx: &Context<Hub>) -> Div {
                                 .left_0()
                                 .w_full()
                                 .rounded_sm()
-                                .bg(rgb(ACCENT))
+                                .bg(rgb(accent()))
                                 .with_spring("rate-fill", selection_spring(active), |bar, t| {
                                     let t = t.clamp(0., 1.);
                                     bar.h(relative(t)).opacity(t)
@@ -185,6 +171,48 @@ pub(super) fn rates(s: &Setting, cx: &Context<Hub>) -> Div {
         );
     }
     column().gap_1().child(title(label(Key::Rate))).child(bars)
+}
+
+struct LevelDrag(u8);
+
+struct LevelLabel(SharedString);
+
+impl Render for LevelLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BUTTON))
+            .bg(rgb(PANEL))
+            .text_sm()
+            .text_color(rgb(INK))
+            .px_3()
+            .py_2()
+            .child(self.0.clone())
+    }
+}
+
+fn order_button(
+    cx: &Context<Hub>,
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    action: Action,
+) -> Stateful<Div> {
+    control(cx, id, false, action)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .focus_visible(|d| d.border_color(rgb(accent())))
+        .border_1()
+        .border_color(rgb(BUTTON))
+        .tooltip(move |_, cx| cx.new(|_| LevelLabel(label.into())).into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size_8()
+        .p_0()
+        .child(gpui::svg().path(icon).size_5().text_color(rgb(INK)))
 }
 
 impl Hub {
@@ -230,7 +258,7 @@ impl Hub {
                             .absolute()
                             .left(relative(progress))
                             .rounded_full()
-                            .bg(rgb(ACCENT).opacity(0.20))
+                            .bg(rgb(accent()).opacity(0.20))
                             .with_spring("slider-halo", selection_spring(dragging), |halo, t| {
                                 let r = 7. + t * 10.;
                                 halo.size(px(r * 2.)).ml(px(-r)).top(px(2.5 - r)).opacity(t)
@@ -241,7 +269,7 @@ impl Hub {
                             .h_full()
                             .rounded_full()
                             .w(relative(progress))
-                            .bg(rgb(ACCENT)),
+                            .bg(rgb(accent())),
                     )
                     .child(
                         div()
@@ -251,10 +279,12 @@ impl Hub {
                             .ml(px(-7.))
                             .size(px(15.))
                             .rounded_full()
-                            .bg(rgb(if dragging { ACCENT } else { INK }))
+                            .bg(rgb(if dragging { accent() } else { INK }))
                             .border_2()
-                            .border_color(rgb(ACCENT))
-                            .group_hover("dpi-slider", |d| d.border_color(rgb(0xd8f54c))),
+                            .border_color(rgb(accent()))
+                            .group_hover("dpi-slider", |d| {
+                                d.border_color(rgb(mix(accent(), INK, 24)))
+                            }),
                     ),
             );
         group = group.child(slider).child(
@@ -269,6 +299,7 @@ impl Hub {
     pub(super) fn levels(&self, state: &State, cx: &Context<Self>) -> Div {
         let active = state.setting(Key::ActiveDpi);
         let count = state.setting(Key::DpiCount);
+        let slots: Rc<[u8]> = dpi::visible_levels(state).collect();
         let mut heading = row()
             .child(title(t!("Уровни DPI", "DPI levels")))
             .child(space());
@@ -278,24 +309,19 @@ impl Hub {
         const LEVEL_HEIGHT: f32 = 48.;
         const LEVEL_GAP: f32 = 8.;
         let mut levels = panel().w(px(230.)).child(heading);
-        let mut list = column().relative().gap(px(LEVEL_GAP));
-        let mut position = 0.;
+        let mut list = column().relative().gap(px(LEVEL_GAP)).tab_group();
         let mut target = None;
         let mut index = None;
-        for s in &state.settings {
-            let Key::DpiX(i) = s.key else { continue };
-            if count.is_some_and(|c| i as i32 >= c.value) {
-                continue;
-            }
+        for (position, &i) in slots.iter().enumerate() {
+            let s = state.setting(Key::DpiX(i)).unwrap();
             let selected = active.map_or(self.local_level == i, |a| a.value == i32::from(i));
             if selected {
-                index = Some(i);
-                target = Some(position);
+                index = Some((position, i));
+                target = Some(position as f32 * (LEVEL_HEIGHT + LEVEL_GAP));
             }
-            position += LEVEL_HEIGHT + LEVEL_GAP;
             let color = state
                 .setting(Key::Color(i))
-                .map_or(ACCENT, |s| s.value as u32);
+                .map_or_else(accent, |s| s.value as u32);
             let y = state.setting(Key::DpiY(i)).filter(|y| y.value != s.value);
             let numbers = y.map_or_else(
                 || s.value.to_string(),
@@ -306,30 +332,83 @@ impl Hub {
             } else {
                 Action::LocalLevel(i)
             };
-            list = list.child(
-                control(cx, format!("level{i}"), false, action)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(LEVEL_HEIGHT))
-                    .border_1()
-                    .border_color(rgb(0x393939))
-                    .child(div().size_3().rounded_full().bg(rgb(color)))
-                    .child(note(format!("DPI {}", i + 1)))
-                    .child(space())
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(numbers))
-                    .with_spring(
-                        ("dpi-level-selection", usize::from(i)),
-                        selection_spring(selected),
-                        |level, t| {
-                            let t = t.clamp(0., 1.);
-                            level
-                                .bg(Rgba::interpolate(rgb(0x2a2a2a), rgb(0x30351e), t))
-                                .text_color(Rgba::interpolate(rgb(INK), rgb(ACCENT), t))
-                        },
-                    ),
-            );
+            let slot_label = format!("DPI {}", u16::from(i) + 1);
+            let label = SharedString::from(format!("{slot_label} · {numbers}"));
+            let draggable = slots.iter().any(|&to| dpi::can_move(state, &slots, i, to));
+            let mut item = control(cx, format!("level{i}"), false, action)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .tab_index(0)
+                .focus_visible(|d| d.border_color(rgb(accent())))
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(LEVEL_HEIGHT))
+                .px_2()
+                .border_1()
+                .border_color(rgb(0x393939))
+                .when(draggable, |item| {
+                    item.aria_description(t!("Перетащите для перемещения", "Drag to move"))
+                        .child(
+                            gpui::svg()
+                                .path("grip")
+                                .size_4()
+                                .mx(px(-4.))
+                                .text_color(rgb(MUTED)),
+                        )
+                })
+                .child(div().size_3().flex_shrink_0().rounded_full().bg(rgb(color)))
+                .child(note(slot_label))
+                .child(space())
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(numbers));
+            if !self.busy && slots.len() > 1 {
+                let slots = slots.clone();
+                let hub = cx.entity().downgrade();
+                item = item
+                    .can_drop(move |data, _, cx| {
+                        data.downcast_ref::<LevelDrag>().is_some_and(|drag| {
+                            hub.upgrade().is_some_and(|hub| {
+                                let hub = hub.read(cx);
+                                !hub.busy
+                                    && hub
+                                        .state()
+                                        .is_ok_and(|state| dpi::can_move(state, &slots, drag.0, i))
+                            })
+                        })
+                    })
+                    .drag_over::<LevelDrag>(|d, _, _, _| {
+                        d.border_color(rgb(accent()))
+                            .bg(rgb(mix(PANEL, accent(), 19)))
+                    })
+                    .on_drop(cx.listener(move |hub, drag: &LevelDrag, _, cx| {
+                        if let Err(e) = hub.handle(Action::MoveLevel(drag.0, i), cx) {
+                            hub.fail(e);
+                        }
+                        cx.notify();
+                    }));
+                if draggable {
+                    item = item
+                        .cursor_grab()
+                        .on_drag(LevelDrag(i), move |_, _, _, cx| {
+                            cx.new(|_| LevelLabel(label.clone()))
+                        });
+                }
+            }
+            list = list.child(item.with_spring(
+                ("dpi-level-selection", usize::from(i)),
+                selection_spring(selected),
+                |level, t| {
+                    let t = t.clamp(0., 1.);
+                    level
+                        .bg(Rgba::interpolate(
+                            rgb(0x2a2a2a),
+                            rgb(mix(PANEL, accent(), 11)),
+                            t,
+                        ))
+                        .text_color(Rgba::interpolate(rgb(INK), rgb(accent()), t))
+                },
+            ));
         }
         if let Some(top) = target {
             list = list.child(
@@ -340,8 +419,8 @@ impl Hub {
                     .h(px(LEVEL_HEIGHT))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(ACCENT))
-                    .bg(rgb(ACCENT).opacity(0.045))
+                    .border_color(rgb(accent()))
+                    .bg(rgb(accent()).opacity(0.045))
                     .child(
                         div()
                             .absolute()
@@ -350,7 +429,7 @@ impl Hub {
                             .bottom_2()
                             .w(px(2.))
                             .rounded_full()
-                            .bg(rgb(ACCENT)),
+                            .bg(rgb(accent())),
                     )
                     .with_spring(
                         "active-level",
@@ -362,29 +441,113 @@ impl Hub {
             );
         }
         levels = levels.child(list);
-        if let Some(n) = count {
-            let mut actions = row();
-            if n.accepts(n.value + 1) {
-                actions = actions.child(button(
-                    cx,
-                    "add-dpi",
-                    t!("+ Уровень", "+ Level"),
-                    false,
-                    Action::Choose(n.key, n.value + 1),
-                ));
-            }
-            if n.accepts(n.value - 1) && active.is_none_or(|a| a.value < n.value - 1) {
-                actions = actions.child(button(
-                    cx,
-                    "less-dpi",
-                    format!("− DPI {}", n.value),
-                    false,
-                    Action::Choose(n.key, n.value - 1),
-                ));
-            }
-            levels = levels.child(actions.flex_wrap());
+        let [ascending, descending] = dpi::sort_options(state, &slots);
+        let neighbor = |offset| {
+            let (position, from) = index?;
+            let to = *slots.get(position.checked_add_signed(offset)?)?;
+            dpi::can_move(state, &slots, from, to).then_some((from, to))
+        };
+        let up = neighbor(-1);
+        let down = neighbor(1);
+        if ascending || descending || up.is_some() || down.is_some() {
+            levels = levels.child(
+                row()
+                    .tab_group()
+                    .when(ascending, |r| {
+                        r.child(order_button(
+                            cx,
+                            "sort-dpi-asc",
+                            "sort-up",
+                            t!("Сортировать по возрастанию DPI", "Sort DPI ascending"),
+                            Action::SortLevels(false),
+                        ))
+                    })
+                    .when(descending, |r| {
+                        r.child(order_button(
+                            cx,
+                            "sort-dpi-desc",
+                            "sort-down",
+                            t!("Сортировать по убыванию DPI", "Sort DPI descending"),
+                            Action::SortLevels(true),
+                        ))
+                    })
+                    .child(space())
+                    .when_some(up, |r, (from, to)| {
+                        r.child(order_button(
+                            cx,
+                            "move-dpi-up",
+                            "up",
+                            t!(
+                                "Переместить выбранный уровень выше",
+                                "Move selected level up"
+                            ),
+                            Action::MoveLevel(from, to),
+                        ))
+                    })
+                    .when_some(down, |r, (from, to)| {
+                        r.child(order_button(
+                            cx,
+                            "move-dpi-down",
+                            "down",
+                            t!(
+                                "Переместить выбранный уровень ниже",
+                                "Move selected level down"
+                            ),
+                            Action::MoveLevel(from, to),
+                        ))
+                    }),
+            );
         }
-        let Some(i) = index else {
+        if let Some(n) = count {
+            let add = n.accepts(n.value + 1);
+            let remove = n.accepts(n.value - 1) && active.is_none_or(|a| a.value < n.value - 1);
+            let mut actions = row();
+            if add {
+                actions = actions.child(
+                    button(
+                        cx,
+                        "add-dpi",
+                        t!("+ Уровень", "+ Level"),
+                        false,
+                        Action::Choose(n.key, n.value + 1),
+                    )
+                    .flex_1()
+                    .px_1()
+                    .text_center(),
+                );
+            }
+            if remove {
+                actions = actions.child(
+                    button(
+                        cx,
+                        "less-dpi",
+                        format!("− DPI {}", n.value),
+                        false,
+                        Action::Choose(n.key, n.value - 1),
+                    )
+                    .flex_1()
+                    .px_1()
+                    .text_center(),
+                );
+            }
+            if add || remove {
+                levels = levels.child(actions);
+            }
+        }
+        if color::can_gradient(state) {
+            levels = levels.child(
+                button(
+                    cx,
+                    "dpi-gradient",
+                    t!("Градиент DPI", "DPI gradient"),
+                    false,
+                    Action::Gradient,
+                )
+                .w_full()
+                .text_center(),
+            );
+        }
+        let Some((_, i)) = index else {
             return levels.child(note(t!("Выберите уровень DPI.", "Select a DPI level.")));
         };
         let x = state.setting(Key::DpiX(i)).unwrap();

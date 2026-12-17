@@ -297,6 +297,10 @@ fn set_key(link: &Link, button: u8, raw: [u8; 2]) -> Result<()> {
     Ok(())
 }
 
+pub fn active_dpi(link: &Link) -> Result<u8> {
+    Ok(dpi(link)?[2] - 1)
+}
+
 pub fn power(link: &Link) -> Result<(Option<u8>, bool)> {
     let level = config(link)?[9];
     Ok(((level <= 100).then_some(level), false))
