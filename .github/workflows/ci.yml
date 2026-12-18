@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   check:
+    # Reserve "Release v…" for commits pushed together with their version tag.
+    if: github.event_name != 'push' || github.ref_type != 'branch' || !startsWith(github.event.head_commit.message, 'Release v')
     name: Check and package (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -28,6 +30,7 @@ jobs:
       run:
         shell: bash
     env:
+      RUSTUP_TOOLCHAIN: stable
       RUST_TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
       PACKAGE: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag') }}
@@ -57,6 +60,13 @@ jobs:
             libfontconfig1-dev libfreetype-dev libudev-dev libwayland-dev \
             libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shm0-dev \
             libxkbcommon-dev libxkbcommon-x11-dev pkg-config xz-utils
+      - name: Restore Cargo registry and compiled dependencies
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Run tests
         run: cargo +stable test --locked --target "$RUST_TARGET"
       - name: Run tests with Russian UI
@@ -65,7 +75,8 @@ jobs:
           LANGUAGE: ru_RU.UTF-8
         run: cargo +stable test --locked --target "$RUST_TARGET"
       - name: Build optimized binary
-        if: env.PACKAGE == 'true'
+        # Tags can restore master caches, but cannot share caches with other tags.
+        if: env.PACKAGE == 'true' || (github.ref == 'refs/heads/master' && steps.rust-cache.outputs.cache-hit != 'true')
         env:
           VGN_UPDATE_REPO: ${{ github.repository }}
         run: cargo +stable build --locked --release --target "$RUST_TARGET" --bin vgn-tools
@@ -124,6 +135,16 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           mapfile -t files < <(awk '{print $2}' SHA256SUMS)
+          # Keep the annotated tag's ## sections and append the commit range once.
+          tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          previous=$(printf '%s\n' "$tags" "$GITHUB_REF_NAME" |
+            awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V |
+            awk -v tag="$GITHUB_REF_NAME" '$0 == tag {exit} {prev=$0} END {print prev}')
+          link="[Все коммиты](https://github.com/$GH_REPO/commits/$GITHUB_REF_NAME)"
+          if [[ -n "$previous" ]]; then
+            link="[Все изменения с $previous](https://github.com/$GH_REPO/compare/$previous...$GITHUB_REF_NAME)"
+          fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-from-tag \
             --title "VGN Tools $GITHUB_REF_NAME" "${files[@]}" SHA256SUMS SHA256SUMS.sig
           release_id=$(gh release view "$GITHUB_REF_NAME" --json databaseId --jq '.databaseId')
@@ -136,4 +157,6 @@ jobs:
               exit 1
             fi
           done < <(cat SHA256SUMS; sha256sum SHA256SUMS SHA256SUMS.sig)
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          notes=$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)
+          printf '%s\n\n---\n\n%s\n' "$notes" "$link" > "$RUNNER_TEMP/notes.md"
+          gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --draft=false
