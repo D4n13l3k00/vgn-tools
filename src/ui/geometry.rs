@@ -43,14 +43,17 @@ impl Hub {
             .as_ref()
             .filter(|_| self.settings.remember_window);
         let display = saved.and_then(|s| {
-            cx.displays().into_iter().find(|d| {
-                if let Some(id) = &s.display {
-                    d.uuid().is_ok_and(|uuid| uuid.to_string() == *id)
-                } else {
-                    d.bounds()
-                        .contains(&point(px(s.x + s.width / 2.), px(s.y + s.height / 2.)))
-                }
-            })
+            cx.displays()
+                .into_iter()
+                .find(|d| {
+                    if let Some(id) = &s.display {
+                        d.uuid().is_ok_and(|uuid| uuid.to_string() == *id)
+                    } else {
+                        d.bounds()
+                            .contains(&point(px(s.x + s.width / 2.), px(s.y + s.height / 2.)))
+                    }
+                })
+                .or_else(|| cx.primary_display())
         });
         let id = display.as_ref().map(|d| d.id());
         let bounds = match (saved, display) {
@@ -141,4 +144,22 @@ fn resized_portrait_screen_keeps_restored_window_visible() {
     };
     assert_eq!(bounds.origin, point(px(-1080.), px(880.)));
     assert_eq!(bounds.size, size(px(1080.), px(800.)));
+}
+
+#[test]
+fn unplugged_display_preserves_size_on_primary_work_area() {
+    let area = Bounds::new(point(px(0.), px(40.)), size(px(1920.), px(1040.)));
+    let saved = Placement {
+        display: Some("removed".into()),
+        x: -1350.,
+        y: -200.,
+        width: 1210.,
+        height: 876.,
+        maximized: false,
+    };
+    let WindowBounds::Windowed(restored) = saved.bounds(area) else {
+        panic!()
+    };
+    assert_eq!(restored.origin, area.origin);
+    assert_eq!(restored.size, size(px(1210.), px(876.)));
 }

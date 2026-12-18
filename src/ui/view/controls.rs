@@ -47,25 +47,49 @@ pub(super) fn menu_icon(page: Page, active: bool) -> gpui::Svg {
         .flex_shrink_0()
 }
 
+// Rotate the path itself: sampling a rotated SVG tile can pick up adjacent glyphs.
+fn refresh_arrow(turn: f32) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+            let unit = bounds.size.width / 24.;
+            let at = |x: f32, y: f32| {
+                bounds.center()
+                    + gpui::point(unit * (x * cos - y * sin), unit * (x * sin + y * cos))
+            };
+            let mut arrow = gpui::PathBuilder::stroke(unit * 1.65);
+            arrow.move_to(at(8., -7.));
+            arrow.line_to(at(8., -1.));
+            arrow.line_to(at(2., -1.));
+            arrow.move_to(at(8., -1.));
+            arrow.arc_to(
+                gpui::point(unit * 8., unit * 8.),
+                gpui::px(0.),
+                true,
+                false,
+                at(6.4, 5.),
+            );
+            if let Ok(path) = arrow.build() {
+                window.paint_path(path, rgb(theme().ink));
+            }
+        },
+    )
+    .size_full()
+}
+
 impl Hub {
     pub(super) fn refresh_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        let icon = gpui::svg()
-            .path("refresh")
-            .size_5()
-            .text_color(rgb(theme().ink));
+        let icon = div().size_5();
         let icon = if self.refresh_click != 0 {
             icon.with_animation(
                 ("refresh-click", self.refresh_click),
                 transition(580),
-                |icon, t| {
-                    icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                        t * std::f32::consts::TAU,
-                    )))
-                },
+                |icon, t| icon.child(refresh_arrow(t)),
             )
             .into_any_element()
         } else {
-            icon.into_any_element()
+            icon.child(refresh_arrow(0.)).into_any_element()
         };
         control(cx, "scan", false, Action::Scan)
             .size_10()

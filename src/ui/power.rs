@@ -42,7 +42,7 @@ impl Power {
             history_days: 1,
             full_monitor: FullMonitor::default(),
             full_alert: false,
-            monitor: Monitor::default(),
+            monitor: Monitor::at_startup(),
             gauge: None,
             gauge_at: None,
             shown: None,
@@ -205,7 +205,9 @@ impl Hub {
     fn sample_power(&mut self, level: Option<u8>, charging: bool, mv: Option<u16>) -> bool {
         let device = self.devices.get(self.selected);
         if self.power.target.as_ref() != device {
-            self.power.monitor = Monitor::default();
+            if self.power.target.is_some() {
+                self.power.monitor = Monitor::default();
+            }
             self.power.full_monitor = FullMonitor::default();
             self.power.full_alert = false;
             self.power.target = device.cloned();

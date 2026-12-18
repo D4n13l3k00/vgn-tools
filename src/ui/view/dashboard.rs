@@ -75,6 +75,51 @@ fn duration_label(minutes: u64) -> String {
     }
 }
 
+fn battery_times(
+    shown: Option<u8>,
+    charging: bool,
+    drain: Option<f64>,
+    age: Option<u64>,
+) -> (String, String) {
+    let remaining = match (shown, charging, drain) {
+        (_, true, _) => t!("После отключения зарядки", "After unplugging").into(),
+        (None, _, _) => t!("Нет связи", "Offline").into(),
+        (_, _, None) => t!("Недостаточно данных", "Not enough data").into(),
+        (Some(level), false, Some(rate)) => {
+            let minutes = f64::from(level) / rate * 60.;
+            if level > 0 && minutes < 15. {
+                t!("Меньше 15 мин", "Under 15 min").into()
+            } else {
+                let time = duration_label((minutes / 15.).round() as u64 * 15);
+                tf!("≈ {time}", "≈ {time}")
+            }
+        }
+    };
+    let last = match age {
+        _ if charging => t!("Заряжается", "Charging").into(),
+        Some(age) if age < 60 => t!("Только что", "Just now").into(),
+        Some(age) => {
+            let time = duration_label(age / 60);
+            tf!("{time} назад", "{time} ago")
+        }
+        None => t!("Нет данных", "No data").into(),
+    };
+    (remaining, last)
+}
+
+#[test]
+fn forecast_follows_the_gauge_and_pauses_while_charging() {
+    let (remaining, last) = battery_times(Some(40), false, Some(5.), Some(30));
+    assert_eq!(remaining, t!("≈ 8 ч", "≈ 8h"));
+    assert_eq!(last, t!("Только что", "Just now"));
+    let (remaining, last) = battery_times(Some(40), true, Some(5.), Some(30));
+    assert_eq!(
+        remaining,
+        t!("После отключения зарядки", "After unplugging")
+    );
+    assert_eq!(last, t!("Заряжается", "Charging"));
+}
+
 fn history_stat(label: &'static str, value: impl Into<SharedString>) -> Div {
     row()
         .flex_wrap()
@@ -290,34 +335,12 @@ impl Hub {
                 tf!("{rate:.decimals$}% в час", "{rate:.decimals$}% per hour")
             },
         );
-        let projection = match self
-            .state
-            .as_ref()
-            .and_then(|s| Some((s.battery?, s.charging)))
-        {
-            Some((_, true)) => t!("После отключения зарядки", "After unplugging").into(),
-            Some((level, false)) => chart.drain_per_hour.map_or_else(
-                || insufficient.into(),
-                |rate| {
-                    let minutes = f64::from(level) / rate * 60.;
-                    if level > 0 && minutes < 15. {
-                        t!("Меньше 15 мин", "Under 15 min").into()
-                    } else {
-                        let time = duration_label((minutes / 15.).round() as u64 * 15);
-                        tf!("≈ {time}", "≈ {time}")
-                    }
-                },
-            ),
-            _ => t!("Нет связи", "Offline").into(),
-        };
-        let last = match chart.last_charge_age {
-            Some(age) if age < 60 => t!("Только что", "Just now").into(),
-            Some(age) => {
-                let time = duration_label(age / 60);
-                tf!("{time} назад", "{time} ago")
-            }
-            None => t!("Нет данных", "No data").into(),
-        };
+        let (projection, last) = battery_times(
+            self.power.shown,
+            self.state.as_ref().is_some_and(|s| s.charging),
+            chart.drain_per_hour,
+            chart.last_charge_age,
+        );
         let plot = if chart.points.is_empty() {
             note(t!(
                 "За этот период нет записей о заряде.",
@@ -364,8 +387,8 @@ impl Hub {
             ))
             .child(history_stat(t!("Последняя зарядка", "Last charge"), last))
             .child(note(t!(
-                "По показаниям мыши. Сон и зарядка не считаются активной работой.",
-                "Based on the mouse’s own readings. Sleep and charging don’t count as active time."
+                "Прогноз учитывает текущий процент заряда и расход за выбранный период. Сон и зарядка в расчёт не входят.",
+                "The estimate uses the displayed charge and drain over the selected period. It excludes sleep and charging."
             )))
     }
 

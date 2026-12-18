@@ -104,22 +104,28 @@ pub fn fullscreen(screen: &Screen) -> bool {
 
 #[cfg(windows)]
 pub fn resize_panel(window: &mut Window, bounds: Bounds<Pixels>) -> anyhow::Result<()> {
-    use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::*,
+    };
     if let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)?.as_raw() {
         let hwnd = raw.hwnd.get() as _;
         let mut frame = RECT::default();
         let scale = window.scale_factor();
         unsafe {
-            if GetWindowRect(hwnd, &mut frame) == 0 {
+            let mut client = POINT::default();
+            if GetWindowRect(hwnd, &mut frame) == 0 || ClientToScreen(hwnd, &mut client) == 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
             // Let GPUI dispatch WM_SIZE after paint, when its resize callback can
             // borrow the window again. Only move the anchor synchronously.
-            let top = (bounds.origin.y.as_f32() * scale).round() as i32;
+            let left = (bounds.origin.x.as_f32() * scale).round() as i32 + frame.left - client.x;
+            let top = (bounds.origin.y.as_f32() * scale).round() as i32 + frame.top - client.y;
             if SetWindowPos(
                 hwnd,
                 std::ptr::null_mut(),
-                frame.left,
+                left,
                 top,
                 0,
                 0,
@@ -139,6 +145,86 @@ pub struct Popup {
     hwnd: windows_sys::Win32::Foundation::HWND,
     scale: f32,
     client_offset: (i32, i32),
+    _cursor: GripCursor,
+}
+
+// GPUI's Windows backend maps both hand cursors to the arrow. Use a monochrome
+// closed hand during mouse capture and restore the old cursor on release.
+#[cfg(windows)]
+struct GripCursor {
+    hand: windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR,
+    previous: windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR,
+}
+
+#[cfg(windows)]
+impl GripCursor {
+    fn capture() -> Self {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateCursor, SetCursor};
+        let mut and = [u32::MAX; 32];
+        let mut xor = [0u32; 32];
+        for (row, pixels) in [
+            "     ## ##",
+            "  ###  #  ###",
+            " #  #  #  #  #",
+            " #  #  #  #  #",
+            " #  #  #  #  #",
+            " #           #",
+            "##           #",
+            "#            #",
+            "#            #",
+            " #           #",
+            "  #         #",
+            "   #        #",
+            "    #      #",
+            "    #      #",
+            "    ########",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let first = pixels.find('#').unwrap();
+            let last = pixels.rfind('#').unwrap();
+            for x in first..=last {
+                let bit = (1u32 << (23 - x)).to_be();
+                and[row + 8] &= !bit;
+                if pixels.as_bytes()[x] == b' ' && row > 0 {
+                    xor[row + 8] |= bit;
+                }
+            }
+        }
+        unsafe {
+            let hand = CreateCursor(
+                std::ptr::null_mut(),
+                15,
+                15,
+                32,
+                32,
+                and.as_ptr().cast(),
+                xor.as_ptr().cast(),
+            );
+            let previous = if hand.is_null() {
+                std::ptr::null_mut()
+            } else {
+                SetCursor(hand)
+            };
+            Self { hand, previous }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for GripCursor {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyCursor, GetCursor, SetCursor};
+        if !self.hand.is_null() {
+            unsafe {
+                if GetCursor() == self.hand {
+                    SetCursor(self.previous);
+                }
+                DestroyCursor(self.hand);
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -163,6 +249,7 @@ impl Popup {
             hwnd,
             scale: window.scale_factor(),
             client_offset: (client.x - frame.left, client.y - frame.top),
+            _cursor: GripCursor::capture(),
         })
     }
 
@@ -176,6 +263,11 @@ impl Popup {
             px(cursor.x as f32 / self.scale),
             px(cursor.y as f32 / self.scale),
         ))
+    }
+
+    pub fn pointer_on(&self, screen: &Screen) -> anyhow::Result<Point<Pixels>> {
+        let scale = screen.map_bounds.size.width / screen.bounds.size.width;
+        Ok(self.pointer()? * (self.scale / scale))
     }
 
     pub fn move_to(&self, origin: Point<Pixels>) -> anyhow::Result<()> {
@@ -352,6 +444,8 @@ mod x11 {
             let (c, _) = x11rb::connect(None)?;
             let scale = window.scale_factor();
             let config = x11rb::protocol::xproto::ConfigureWindowAux::new()
+                .x((bounds.origin.x.as_f32() * scale).round() as i32)
+                .width((bounds.size.width.as_f32() * scale).round() as u32)
                 .y((bounds.origin.y.as_f32() * scale).round() as i32)
                 .height((bounds.size.height.as_f32() * scale).round() as u32);
             c.configure_window(raw.window.get(), &config)?.check()?;
@@ -384,6 +478,10 @@ mod x11 {
                 px(f32::from(pointer.root_x) / self.scale),
                 px(f32::from(pointer.root_y) / self.scale),
             ))
+        }
+
+        pub fn pointer_on(&self, _: &Screen) -> anyhow::Result<Point<Pixels>> {
+            self.pointer()
         }
 
         pub fn move_to(&self, origin: Point<Pixels>) -> anyhow::Result<()> {

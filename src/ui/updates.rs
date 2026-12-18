@@ -56,7 +56,7 @@ pub(super) enum UpdateNotice {
 pub(super) struct ActiveUpdate {
     pub control: update::Control,
     pub total: u64,
-    pub started: Instant,
+    pub speed: Option<f64>,
 }
 
 impl AvailableUpdate {
@@ -74,6 +74,35 @@ impl AvailableUpdate {
             saving: true,
         });
     }
+}
+
+struct SpeedSample {
+    at: Instant,
+    received: u64,
+}
+
+impl SpeedSample {
+    fn measure(&mut self, now: Instant, received: u64) -> f64 {
+        let bytes = received - self.received;
+        let seconds = now.duration_since(self.at).as_secs_f64();
+        *self = Self { at: now, received };
+        bytes as f64 / seconds
+    }
+}
+
+#[test]
+fn download_speed_tracks_stalls_and_recovery() {
+    let start = Instant::now();
+    let mut sample = SpeedSample {
+        at: start,
+        received: 0,
+    };
+    assert_eq!(
+        sample.measure(start + Duration::from_millis(500), 1024),
+        2048.
+    );
+    assert_eq!(sample.measure(start + Duration::from_secs(1), 1024), 0.);
+    assert_eq!(sample.measure(start + Duration::from_secs(3), 2024), 500.);
 }
 
 impl Hub {
@@ -105,21 +134,35 @@ impl Hub {
     }
 
     pub(super) fn check_updates(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
+        if matches!(
             self.updates,
-            Updates::Idle | Updates::Current | Updates::Failed(_) | Updates::Saved(_)
+            Updates::Checking
+                | Updates::Installing(_)
+                | Updates::Available(AvailableUpdate {
+                    choosing_path: true,
+                    ..
+                })
         ) {
             return;
         }
-        self.updates = Updates::Checking;
+        let previous = std::mem::replace(&mut self.updates, Updates::Checking);
+        cx.notify();
         let task = cx.background_executor().spawn(async { update::check() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |hub, cx| {
-                hub.updates = match result {
-                    Ok(Some(update)) => Updates::Available(AvailableUpdate::new(update, None)),
-                    Ok(None) => Updates::Current,
-                    Err(e) => Updates::Failed(e.to_string()),
+                hub.updates = match (result, previous) {
+                    (Ok(Some(update)), Updates::Available(mut old))
+                        if old.update.version == update.version =>
+                    {
+                        old.update = update;
+                        Updates::Available(old)
+                    }
+                    (Ok(Some(update)), _) => Updates::Available(AvailableUpdate::new(update, None)),
+                    (Ok(None), _) => Updates::Current,
+                    // A temporary network error shouldn't discard an offered release.
+                    (Err(_), old @ Updates::Available(_)) => old,
+                    (Err(e), _) => Updates::Failed(e.to_string()),
                 };
                 cx.notify();
             });
@@ -185,9 +228,38 @@ impl Hub {
         self.updates = Updates::Installing(ActiveUpdate {
             control,
             total: update.size,
-            started: Instant::now(),
+            speed: None,
         });
         cx.notify();
+        // A stalled connection produces no progress events, so sample independently.
+        let mut sample = SpeedSample {
+            at: Instant::now(),
+            received: 0,
+        };
+        let speed_timer = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let keep = this.update(cx, |hub, cx| {
+                    let Updates::Installing(active) = &mut hub.updates else {
+                        return false;
+                    };
+                    let progress = active.control.progress();
+                    if progress.stage != update::Stage::Downloading {
+                        return false;
+                    }
+                    let speed = sample.measure(Instant::now(), progress.received);
+                    if active.speed.replace(speed) != Some(speed) {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        });
         let task = cx.background_executor().spawn(async move {
             let result = match destination {
                 Some(path) => update::save_as(&update, path, &transfer),
@@ -202,6 +274,7 @@ impl Hub {
                     return;
                 }
             }
+            drop(speed_timer);
             let (update, result) = task.await;
             let _ = this.update(cx, |hub, cx| {
                 let canceled = matches!(

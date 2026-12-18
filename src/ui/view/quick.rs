@@ -90,7 +90,7 @@ struct Quick {
     focus: FocusHandle,
     area: Bounds<Pixels>,
     anchor: Point<Pixels>,
-    height: Pixels,
+    applied: Option<Bounds<Pixels>>,
     drag: Option<(Rc<overlay::Popup>, Point<Pixels>)>,
     moved_to: Option<Point<Pixels>>,
     move_task: Option<gpui::Task<()>>,
@@ -109,17 +109,10 @@ fn click_anchor(screen: &overlay::Screen, x: f32, y: f32) -> Point<Pixels> {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetMonitorInfoW(u64::from(screen.id) as _, &mut info) } != 0 {
-            let scale =
-                px((info.rcWork.right - info.rcWork.left) as f32) / screen.bounds.size.width;
-            return point(px(x / scale), px(y / scale));
-        }
+        let scale = screen.map_bounds.size.width / screen.bounds.size.width;
+        return point(px(x / scale), px(y / scale));
     }
+    #[cfg(target_os = "linux")]
     point(px(x), px(y))
 }
 
@@ -172,7 +165,12 @@ fn x11_work_area(area: Bounds<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
         .then(|| Bounds::new(point(left, top), size(right - left, bottom - top)))
 }
 
-fn placement(area: Bounds<Pixels>, anchor: Point<Pixels>, height: f32) -> Bounds<Pixels> {
+fn placement(
+    area: Bounds<Pixels>,
+    anchor: Point<Pixels>,
+    moved: Option<Point<Pixels>>,
+    height: f32,
+) -> Bounds<Pixels> {
     let margin = px(10.).min(area.size.width / 4.).min(area.size.height / 4.);
     let dimensions = size(
         px(374.).min(area.size.width - margin * 2.),
@@ -186,19 +184,30 @@ fn placement(area: Bounds<Pixels>, anchor: Point<Pixels>, height: f32) -> Bounds
     };
     let min_left = area.left() + margin;
     let min_top = area.top() + margin;
+    let desired = moved.unwrap_or_else(|| point(left, top));
     Bounds::new(
         point(
-            left.clamp(
+            desired.x.clamp(
                 min_left,
                 (area.right() - margin - dimensions.width).max(min_left),
             ),
-            top.clamp(
+            desired.y.clamp(
                 min_top,
                 (area.bottom() - margin - dimensions.height).max(min_top),
             ),
         ),
         dimensions,
     )
+}
+
+fn cursor_screen(cx: &App) -> Option<overlay::Screen> {
+    let screen = overlay::select(overlay::screens(cx), "cursor")?;
+    #[cfg(target_os = "linux")]
+    let screen = overlay::Screen {
+        bounds: x11_work_area(screen.bounds, cx).unwrap_or(screen.bounds),
+        ..screen
+    };
+    Some(screen)
 }
 
 pub(crate) fn quick_click(cx: &mut App, hub: Entity<Hub>, x: f32, y: f32) {
@@ -209,17 +218,12 @@ pub(crate) fn quick_click(cx: &mut App, hub: Entity<Hub>, x: f32, y: f32) {
     if close_quick(cx) {
         return;
     }
-    let Some(screen) = overlay::select(overlay::screens(cx), "cursor") else {
+    let Some(screen) = cursor_screen(cx) else {
         return crate::show(cx, hub);
-    };
-    #[cfg(target_os = "linux")]
-    let screen = overlay::Screen {
-        bounds: x11_work_area(screen.bounds, cx).unwrap_or(screen.bounds),
-        ..screen
     };
     let area = screen.bounds;
     let anchor = click_anchor(&screen, x, y);
-    let bounds = placement(area, anchor, quick_height(hub.read(cx)));
+    let bounds = placement(area, anchor, None, quick_height(hub.read(cx)));
     let owner = hub.clone();
     let opening = cx.open_window(
         WindowOptions {
@@ -264,7 +268,7 @@ pub(crate) fn quick_click(cx: &mut App, hub: Entity<Hub>, x: f32, y: f32) {
                     focus,
                     area,
                     anchor,
-                    height: bounds.size.height,
+                    applied: Some(bounds),
                     drag: None,
                     moved_to: None,
                     move_task: None,
@@ -698,16 +702,31 @@ fn footer(text: &'static str, quit: bool, cx: &Context<Quick>) -> Stateful<Div> 
         }))
 }
 
+impl Quick {
+    fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        let Some((popup, grab)) = self.drag.take() else {
+            return;
+        };
+        self.move_task = None;
+        // Choose the work area on release, not on every mouse move (X11 queries RandR).
+        if let Some(screen) = cursor_screen(cx) {
+            self.area = screen.bounds;
+            if let Ok(pointer) = popup.pointer_on(&screen) {
+                self.moved_to = Some(pointer - grab);
+            }
+        }
+        self.applied = None;
+        cx.notify();
+    }
+}
+
 impl Render for Quick {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = self.hub.read(cx);
         hub.sync_theme(cx);
-        let mut bounds = placement(self.area, self.anchor, quick_height(hub));
-        if let Some(origin) = self.moved_to {
-            bounds.origin = origin;
-        }
-        if bounds.size.height != self.height {
-            self.height = bounds.size.height;
+        let bounds = placement(self.area, self.anchor, self.moved_to, quick_height(hub));
+        if self.drag.is_none() && self.applied != Some(bounds) {
+            self.applied = Some(bounds);
             if let Err(e) = overlay::resize_panel(window, bounds) {
                 eprintln!("VGN Tools: {e:#}");
             }
@@ -857,18 +876,22 @@ impl Render for Quick {
             .text_color(rgb(theme().ink))
             .track_focus(&self.focus)
             .cursor_grab()
+            .when(self.drag.is_some(), |panel| panel.cursor_grabbing())
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|panel, event: &gpui::MouseDownEvent, window, _| {
+                cx.listener(|panel, event: &gpui::MouseDownEvent, window, cx| {
                     match overlay::Popup::new(window) {
-                        Ok(popup) => panel.drag = Some((Rc::new(popup), event.position)),
+                        Ok(popup) => {
+                            panel.drag = Some((Rc::new(popup), event.position));
+                            cx.notify();
+                        }
                         Err(err) => eprintln!("VGN Tools: {err:#}"),
                     }
                 }),
             )
             .on_mouse_move(cx.listener(|panel, event: &MouseMoveEvent, _, cx| {
                 if event.pressed_button != Some(gpui::MouseButton::Left) {
-                    panel.drag = None;
+                    panel.finish_drag(cx);
                     return;
                 }
                 let Some((popup, grab)) = &panel.drag else {
@@ -889,11 +912,11 @@ impl Render for Quick {
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|panel, _, _, _| panel.drag = None),
+                cx.listener(|panel, _, _, cx| panel.finish_drag(cx)),
             )
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
-                cx.listener(|panel, _, _, _| panel.drag = None),
+                cx.listener(|panel, _, _, cx| panel.finish_drag(cx)),
             )
             .on_key_down(|e, w, _| {
                 if e.keystroke.key == "escape" {
@@ -939,8 +962,21 @@ mod tests {
     #[test]
     fn panel_stays_inside_small_secondary_work_area() {
         let area = Bounds::new(point(px(-320.), px(20.)), size(px(320.), px(240.)));
-        let bounds = placement(area, area.bottom_right(), 560.);
+        let bounds = placement(area, area.bottom_right(), None, 560.);
         assert_eq!(bounds.origin, point(px(-310.), px(30.)));
         assert_eq!(bounds.size, size(px(300.), px(220.)));
+    }
+
+    #[test]
+    fn moved_panel_grows_upward_and_fits_the_destination_work_area() {
+        let area = Bounds::new(point(px(-1080.), px(-240.)), size(px(1080.), px(1920.)));
+        let origin = point(px(-400.), px(1460.));
+        let panel = |height| placement(area, Point::default(), Some(origin), height);
+        assert_eq!(panel(198.).origin, origin);
+        assert_eq!(panel(397.).origin, point(px(-400.), px(1273.)));
+        let small = Bounds::new(point(px(0.), px(40.)), size(px(320.), px(260.)));
+        let moved = placement(small, origin, Some(point(px(-8.), px(150.))), 397.);
+        assert_eq!(moved.origin, point(px(10.), px(50.)));
+        assert_eq!(moved.size, size(px(300.), px(240.)));
     }
 }

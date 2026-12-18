@@ -72,6 +72,15 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    pub fn at_startup() -> Self {
+        // The first valid sample may already be below multiple thresholds.
+        // Reconnecting or changing the gauge must not repeat this initial alert.
+        Self {
+            previous: Some(100),
+            ..Self::default()
+        }
+    }
+
     // Missing samples aren't zero. Coalesce skipped thresholds into one notification.
     pub fn observe(&mut self, prefs: &Preferences, level: Option<u8>, charging: bool) -> bool {
         let Some(level) = level else { return false };
@@ -199,6 +208,27 @@ fn show_notification(summary: &str, body: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_reading_after_launch_warns_once_even_if_initially_asleep() {
+        let prefs = Preferences {
+            thresholds: [5, 10, 20].into(),
+            ..Default::default()
+        };
+        let mut monitor = Monitor::at_startup();
+        assert!(!monitor.observe(&prefs, None, false));
+        assert!(monitor.observe(&prefs, Some(8), false));
+        assert!(!monitor.observe(&prefs, Some(8), false));
+        assert!(monitor.observe(&prefs, Some(5), false));
+        assert!(Monitor::at_startup().observe(&prefs, Some(20), false));
+        assert!(!Monitor::at_startup().observe(&prefs, Some(21), false));
+        assert!(!Monitor::at_startup().observe(&prefs, Some(8), true));
+        let disabled = Preferences {
+            notifications: false,
+            ..prefs
+        };
+        assert!(!Monitor::at_startup().observe(&disabled, Some(8), false));
+    }
 
     #[test]
     fn skips_duplicates_sleep_and_charge_and_rearms_after_recharge() {

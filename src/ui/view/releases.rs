@@ -229,7 +229,6 @@ fn update_progress(active: &ActiveUpdate, stage: Stage, received: u64, cx: &Cont
     let percent = received * 100 / total;
     let downloaded = received as f64 / 1_048_576.;
     let size = total as f64 / 1_048_576.;
-    let seconds = active.started.elapsed().as_secs_f64();
     column()
         .gap_2()
         .child(
@@ -262,9 +261,12 @@ fn update_progress(active: &ActiveUpdate, stage: Stage, received: u64, cx: &Cont
                     "{downloaded:.1} of {size:.1} MiB"
                 )))
                 .child(space())
-                .when(
-                    stage == Stage::Downloading && seconds >= 0.5 && received != 0,
-                    |row| row.child(note(tf!("{:.2} МБ/с", "{:.2} MiB/s", downloaded / seconds))),
+                .when_some(
+                    active.speed.filter(|_| stage == Stage::Downloading),
+                    |row, speed| {
+                        let speed = speed / 1_048_576.;
+                        row.child(note(tf!("{speed:.2} МБ/с", "{speed:.2} MiB/s")))
+                    },
                 ),
         )
 }

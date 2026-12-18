@@ -546,6 +546,7 @@ impl Render for Indicator {
                 });
                 d.relative()
                     .cursor_grab()
+                    .when(self.dragging(), |d| d.cursor_grabbing())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|indicator, _, window, cx| {
