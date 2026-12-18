@@ -1,36 +1,114 @@
 use super::*;
+use crate::desktop::overlay;
 use gpui::{
-    Bounds, FontWeight, Render, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions, div, point, px, rgb, size,
+    Bounds, DispatchPhase, FontWeight, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Render, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, canvas, div,
+    point, px, rgb, size,
 };
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 pub(super) const OPACITY: Key = Key::Extra("osd-opacity");
 pub(super) const BACKGROUND: Key = Key::Extra("osd-background");
 pub(super) const DURATION: Key = Key::Extra("osd-duration");
 pub(super) const SCALE: Key = Key::Extra("osd-scale");
+pub(super) const RADIUS: Key = Key::Extra("osd-radius");
+pub(super) const ANIMATION_SPEED: Key = Key::Extra("osd-animation-speed");
 const MIN_SCALE: u8 = 50;
 const MAX_SCALE: u8 = 200;
+const MIN_SPEED: u8 = 50;
+const MAX_SPEED: u8 = 200;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Layout {
+    Compact,
+    #[default]
+    Standard,
+    Minimal,
+}
+
+impl Layout {
+    fn dimensions(self) -> (f32, f32) {
+        match self {
+            Self::Compact => (196., 44.),
+            Self::Standard => (246., 60.),
+            Self::Minimal => (172., 36.),
+        }
+    }
+
+    fn max_radius(self) -> u8 {
+        (self.dimensions().1 / 2.) as u8
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CustomPosition {
+    x: u16,
+    y: u16,
+}
+
+impl CustomPosition {
+    const UNITS: f32 = 10_000.;
+
+    fn from_origin(screen: Bounds<Pixels>, popup: Bounds<Pixels>) -> Self {
+        let travel = screen.size - popup.size;
+        let offset = popup.origin - screen.origin;
+        let normalize = |offset: Pixels, travel: Pixels| {
+            if travel > px(0.) {
+                ((offset / travel).clamp(0., 1.) * Self::UNITS).round() as u16
+            } else {
+                0
+            }
+        };
+        Self {
+            x: normalize(offset.x, travel.width),
+            y: normalize(offset.y, travel.height),
+        }
+    }
+
+    fn origin(self, screen: Bounds<Pixels>, travel: gpui::Size<Pixels>) -> Point<Pixels> {
+        let fraction = |value| (f32::from(value) / Self::UNITS).min(1.);
+        screen.origin
+            + point(
+                travel.width * fraction(self.x),
+                travel.height * fraction(self.y),
+            )
+    }
+}
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Appearance {
     pub position: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_position: Option<CustomPosition>,
     pub opacity: u8,
     pub background: u8,
     pub milliseconds: u16,
     pub scale: u8,
+    pub layout: Layout,
+    pub radius: u8,
+    pub dpi_outline: bool,
+    pub animation_speed: u8,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
         Self {
             position: 4,
+            custom_position: None,
             opacity: 85,
             background: 75,
             milliseconds: 1500,
             scale: 75,
+            layout: Layout::Standard,
+            radius: 12,
+            dpi_outline: false,
+            animation_speed: 100,
         }
     }
 }
@@ -66,7 +144,10 @@ impl Default for Options {
 pub(super) enum OptionChange {
     Enabled,
     Fullscreen,
+    Layout(Layout),
+    DpiOutline,
     Zone(String, u8),
+    Custom(String, CustomPosition),
     PerScreen(String),
     Value(Key, i32),
     Monitor(String),
@@ -102,9 +183,27 @@ impl Options {
             BACKGROUND => (a.background.into(), 0, 100),
             DURATION => (a.milliseconds.into(), 250, 10000),
             SCALE => (a.scale.into(), MIN_SCALE.into(), MAX_SCALE.into()),
+            RADIUS => (
+                a.radius.min(a.layout.max_radius()).into(),
+                0,
+                a.layout.max_radius().into(),
+            ),
+            ANIMATION_SPEED => (
+                a.animation_speed.clamp(MIN_SPEED, MAX_SPEED).into(),
+                MIN_SPEED.into(),
+                MAX_SPEED.into(),
+            ),
             _ => return None,
         };
         Some(Setting::range(key, value, min, max, 1))
+    }
+
+    fn position_on(&mut self, key: String) -> &mut Appearance {
+        if !matches!(self.monitor.as_str(), "cursor" | "primary") {
+            self.monitor.clone_from(&key);
+        }
+        self.editing = key;
+        self.current_mut()
     }
 
     pub fn apply(&mut self, change: OptionChange) {
@@ -117,22 +216,30 @@ impl Options {
                 self.monitor = key;
             }
             OptionChange::Fullscreen => self.hide_fullscreen = !self.hide_fullscreen,
+            OptionChange::Layout(layout) => self.current_mut().layout = layout,
+            OptionChange::DpiOutline => {
+                let a = self.current_mut();
+                a.dpi_outline = !a.dpi_outline;
+            }
             OptionChange::PerScreen(key) => {
                 self.per_screen = !self.per_screen;
                 self.editing = key;
             }
             OptionChange::Zone(key, position) => {
-                if !matches!(self.monitor.as_str(), "cursor" | "primary") {
-                    self.monitor.clone_from(&key);
-                }
-                self.editing = key;
-                self.current_mut().position = position;
+                let a = self.position_on(key);
+                a.position = position;
+                a.custom_position = None;
+            }
+            OptionChange::Custom(key, position) => {
+                self.position_on(key).custom_position = Some(position);
             }
             OptionChange::Value(key, v) => match key {
                 OPACITY => self.current_mut().opacity = v as u8,
                 BACKGROUND => self.current_mut().background = v as u8,
                 DURATION => self.current_mut().milliseconds = v as u16,
                 SCALE => self.current_mut().scale = v as u8,
+                RADIUS => self.current_mut().radius = v as u8,
+                ANIMATION_SPEED => self.current_mut().animation_speed = v as u8,
                 _ => unreachable!(),
             },
         }
@@ -169,12 +276,28 @@ fn independent_screens_keep_legacy_defaults() {
     assert_eq!(prefs.appearance("new").position, 2);
 }
 
+const FADE_IN: Duration = Duration::from_millis(90);
 const FADE_OUT: Duration = Duration::from_millis(150);
 const VALUE_CHANGE: Duration = Duration::from_millis(160);
+const PREVIEW_DURATION: Duration = Duration::from_secs(10);
+
+struct Drag {
+    popup: Rc<overlay::Popup>,
+    origin: Point<Pixels>,
+    grab: Point<Pixels>,
+}
+
+struct Preview {
+    hub: gpui::WeakEntity<Hub>,
+    screen: Bounds<Pixels>,
+    drag: Option<Drag>,
+    move_task: Option<gpui::Task<()>>,
+}
 
 struct Indicator {
-    display_id: gpui::DisplayId,
-    bounds: Bounds<gpui::Pixels>,
+    display_key: String,
+    bounds: Bounds<Pixels>,
+    preview: Option<Preview>,
     text: gpui::SharedString,
     color: u32,
     change: Option<(Instant, u32, bool)>,
@@ -199,34 +322,132 @@ impl Indicator {
         if !value_changed && self.color == color {
             return;
         }
-        let from = self.change.map_or(self.color, |(start, from, _)| {
-            mix_color(from, self.color, change_progress(now, start))
-        });
-        self.change = (!reduce_motion).then_some((now, from, value_changed));
+        self.change = if reduce_motion {
+            None
+        } else {
+            let duration = self.animation_time(VALUE_CHANGE);
+            let from = self.change.map_or(self.color, |(start, from, _)| {
+                mix_color(from, self.color, change_progress(now, start, duration))
+            });
+            Some((now, from, value_changed))
+        };
         if value_changed {
             self.text = text.into();
         }
         self.color = color;
     }
 
+    fn animation_time(&self, duration: Duration) -> Duration {
+        duration
+            .div_f32(f32::from(self.appearance.animation_speed.clamp(MIN_SPEED, MAX_SPEED)) / 100.)
+    }
+
     fn arm_expiry(&mut self, handle: gpui::WindowHandle<Self>, cx: &mut Context<Self>) {
         let expires = self.expires;
+        let fade_out = (!cx.reduce_motion()).then(|| self.animation_time(FADE_OUT));
         self.expiry_task = Some(cx.spawn(async move |_, cx| {
-            let remaining = expires.saturating_duration_since(Instant::now());
-            cx.background_executor()
-                .timer(remaining.saturating_sub(FADE_OUT))
-                .await;
-            let _ = handle.update(cx, |_, _, cx| cx.notify());
+            if let Some(fade_out) = fade_out {
+                let remaining = expires.saturating_duration_since(Instant::now());
+                cx.background_executor()
+                    .timer(remaining.saturating_sub(fade_out))
+                    .await;
+                let _ = handle.update(cx, |_, _, cx| cx.notify());
+            }
             cx.background_executor()
                 .timer(expires.saturating_duration_since(Instant::now()))
                 .await;
             let _ = handle.update(cx, |_, w, _| w.remove_window());
         }));
     }
+
+    fn dragging(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| p.drag.is_some())
+    }
+
+    fn begin_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        let drag = (|| -> Result<Drag> {
+            let popup = Rc::new(overlay::Popup::new(window)?);
+            let origin = self.bounds.origin;
+            Ok(Drag {
+                grab: popup.pointer()? - origin,
+                popup,
+                origin,
+            })
+        })();
+        match drag {
+            Ok(drag) => {
+                preview.drag = Some(drag);
+                self.expiry_task = None;
+                cx.notify();
+            }
+            Err(err) => {
+                let _ = preview.hub.update(cx, |hub, cx| {
+                    hub.fail(err);
+                    cx.notify();
+                });
+            }
+        }
+    }
+
+    fn move_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        let Some(drag) = &preview.drag else { return };
+        let Ok(cursor) = drag.popup.pointer() else {
+            return;
+        };
+        let origin = clamp_origin(preview.screen, self.bounds.size, cursor - drag.grab);
+        if origin != self.bounds.origin {
+            self.bounds.origin = origin;
+            let popup = drag.popup.clone();
+            // Moving a Win32 window synchronously dispatches WM_MOVE into GPUI.
+            preview.move_task = Some(cx.foreground_executor().spawn(async move {
+                if let Err(err) = popup.move_to(origin) {
+                    eprintln!("VGN Tools: {err:#}");
+                }
+            }));
+        }
+    }
+
+    fn finish_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.dragging() {
+            return;
+        }
+        self.move_preview(cx);
+        let preview = self.preview.as_mut().unwrap();
+        let drag = preview.drag.take().unwrap();
+        let moved = drag.origin != self.bounds.origin;
+        if moved {
+            let position = CustomPosition::from_origin(preview.screen, self.bounds);
+            let _ = preview.hub.update(cx, |hub, cx| {
+                if let Err(err) = hub
+                    .settings
+                    .change_osd(OptionChange::Custom(self.display_key.clone(), position))
+                {
+                    hub.fail(err);
+                }
+                cx.notify();
+            });
+        }
+        self.expires = Instant::now()
+            + if moved {
+                duration(self.appearance)
+            } else {
+                PREVIEW_DURATION
+            };
+        if let Some(handle) = window.window_handle().downcast::<Self>() {
+            self.arm_expiry(handle, cx);
+        }
+        cx.notify();
+    }
 }
 
-fn change_progress(now: Instant, start: Instant) -> f32 {
-    let t = (now.duration_since(start).as_secs_f32() / VALUE_CHANGE.as_secs_f32()).min(1.);
+fn change_progress(now: Instant, start: Instant, duration: Duration) -> f32 {
+    let t = (now.duration_since(start).as_secs_f32() / duration.as_secs_f32()).min(1.);
     1. - (1. - t).powi(3)
 }
 
@@ -234,11 +455,12 @@ impl Render for Indicator {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         let reduce_motion = cx.reduce_motion();
+        let value_duration = self.animation_time(VALUE_CHANGE);
         let (progress, color, value_changed) = match self.change {
             Some((start, from, value_changed))
-                if !reduce_motion && now.duration_since(start) < VALUE_CHANGE =>
+                if !reduce_motion && now.duration_since(start) < value_duration =>
             {
-                let t = change_progress(now, start);
+                let t = change_progress(now, start, value_duration);
                 (t, mix_color(from, self.color, t), value_changed)
             }
             _ => {
@@ -247,54 +469,110 @@ impl Render for Indicator {
             }
         };
         let remaining = self.expires.saturating_duration_since(now);
-        let fade = if reduce_motion {
+        let fade = if reduce_motion || self.dragging() {
             1.
         } else {
-            (now.duration_since(self.start).as_secs_f32() / 0.09)
-                .min(remaining.as_secs_f32() / FADE_OUT.as_secs_f32())
-                .min(1.)
+            (now.duration_since(self.start).as_secs_f32()
+                / self.animation_time(FADE_IN).as_secs_f32())
+            .min(remaining.as_secs_f32() / self.animation_time(FADE_OUT).as_secs_f32())
+            .min(1.)
         };
         if progress < 1. || (fade < 1. && !remaining.is_zero()) {
             window.request_animation_frame();
         }
         let background = f32::from(self.appearance.background.min(100)) / 100.;
         let value_progress = if value_changed { progress } else { 1. };
-        let scale = self.bounds.size.width / px(246.);
-        let font_size = px(20. * scale);
-        let line_height = px(24. * scale);
-        let weight = FontWeight::SEMIBOLD;
+        let layout = self.appearance.layout;
+        let (width, height) = layout.dimensions();
+        let scale = (self.bounds.size.width / px(width)).min(self.bounds.size.height / px(height));
+        let (font, line, gap, dot) = match layout {
+            Layout::Standard => (20., 24., 12., 16.),
+            Layout::Compact => (17., 21., 8., 10.),
+            Layout::Minimal => (16., 20., 0., 0.),
+        };
+        let outline = if self.appearance.dpi_outline {
+            rgb(color).opacity(1.)
+        } else {
+            rgb(0x484848).opacity(background)
+        };
         div()
             .size_full()
             .flex()
             .justify_center()
             .items_center()
-            .gap(px(12. * scale))
-            .rounded(px(12. * scale))
+            .gap(px(gap * scale))
+            .rounded(px(f32::from(
+                self.appearance.radius.min(layout.max_radius()),
+            ) * scale))
             .border_1()
-            .border_color(rgb(0x484848).opacity(background))
+            .border_color(outline)
             .bg(rgb(0x181818).opacity(background))
             .opacity(fade * f32::from(self.appearance.opacity.clamp(1, 100)) / 100.)
-            .child(
-                div()
-                    .rounded_full()
-                    .size(px(16. * scale))
-                    .flex_shrink_0()
-                    .bg(rgb(color))
-                    .border_1()
-                    .border_color(rgb(0xffffff).opacity(0.35)),
-            )
+            .when(dot > 0., |d| {
+                d.child(
+                    div()
+                        .rounded_full()
+                        .size(px(dot * scale))
+                        .flex_shrink_0()
+                        .bg(rgb(color))
+                        .border_1()
+                        .border_color(rgb(0xffffff).opacity(0.35)),
+                )
+            })
             .child(
                 div()
                     .relative()
                     .top(px(-scale))
                     .opacity(0.35 + 0.65 * value_progress)
-                    .text_size(font_size)
-                    .line_height(line_height)
+                    .text_size(px(font * scale))
+                    .line_height(px(line * scale))
                     .whitespace_nowrap()
-                    .font_weight(weight)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(0xffffff))
                     .child(self.text.clone()),
             )
+            .when(self.preview.is_some(), |d| {
+                let move_preview = cx.listener(|indicator, event: &MouseMoveEvent, window, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        indicator.move_preview(cx);
+                    } else {
+                        indicator.finish_drag(window, cx);
+                    }
+                });
+                let finish_drag = cx.listener(|indicator, event: &MouseUpEvent, window, cx| {
+                    if event.button == MouseButton::Left {
+                        indicator.finish_drag(window, cx);
+                    }
+                });
+                d.relative()
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|indicator, _, window, cx| {
+                            indicator.begin_drag(window, cx);
+                        }),
+                    )
+                    // The OS grab also delivers events beyond the popup hitbox.
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, _, window, _| {
+                                window.on_mouse_event(move |event, phase, window, cx| {
+                                    if phase == DispatchPhase::Bubble {
+                                        move_preview(event, window, cx);
+                                    }
+                                });
+                                window.on_mouse_event(move |event, phase, window, cx| {
+                                    if phase == DispatchPhase::Bubble {
+                                        finish_drag(event, window, cx);
+                                    }
+                                });
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            })
     }
 }
 
@@ -317,25 +595,46 @@ fn label(state: &State, key: Key) -> Option<(String, u32)> {
     ))
 }
 
-fn placement(bounds: Bounds<gpui::Pixels>, position: u8, percent: u8) -> Bounds<gpui::Pixels> {
-    let scale = f32::from(percent.clamp(MIN_SCALE, MAX_SCALE)) / 100.;
-    let dimensions = size(px((246. * scale).round()), px((60. * scale).round()));
-    let offset = bounds.size - dimensions;
-    let margin = px(24.);
-    let x = match position {
-        0 | 2 | 6 => margin,
-        1 | 3 | 8 => offset.width - margin,
-        _ => offset.width / 2.,
+fn clamp_origin(
+    screen: Bounds<Pixels>,
+    popup: gpui::Size<Pixels>,
+    origin: Point<Pixels>,
+) -> Point<Pixels> {
+    let travel = screen.size - popup;
+    screen.origin
+        + point(
+            (origin.x - screen.origin.x).clamp(px(0.), travel.width.max(px(0.))),
+            (origin.y - screen.origin.y).clamp(px(0.), travel.height.max(px(0.))),
+        )
+}
+
+pub(super) fn placement(screen: Bounds<Pixels>, a: Appearance) -> Bounds<Pixels> {
+    let scale = f32::from(a.scale.clamp(MIN_SCALE, MAX_SCALE)) / 100.;
+    let (width, height) = a.layout.dimensions();
+    let scale = scale.min((screen.size.width / px(width)).min(screen.size.height / px(height)));
+    let dimensions = size(
+        px((width * scale).round()).min(screen.size.width),
+        px((height * scale).round()).min(screen.size.height),
+    );
+    let travel = screen.size - dimensions;
+    let origin = if let Some(custom) = a.custom_position {
+        custom.origin(screen, travel)
+    } else {
+        let mx = px(24.).min(travel.width / 2.);
+        let my = px(24.).min(travel.height / 2.);
+        let x = match a.position {
+            0 | 2 | 6 => mx,
+            1 | 3 | 8 => travel.width - mx,
+            _ => travel.width / 2.,
+        };
+        let y = match a.position {
+            0 | 1 | 5 => my,
+            2..=4 => travel.height - my,
+            _ => travel.height / 2.,
+        };
+        screen.origin + point(x, y)
     };
-    let y = match position {
-        0 | 1 | 5 => margin,
-        2..=4 => offset.height - margin,
-        _ => offset.height / 2.,
-    };
-    Bounds {
-        origin: bounds.origin + point(x, y),
-        size: dimensions,
-    }
+    Bounds::new(origin, dimensions)
 }
 
 fn duration(appearance: Appearance) -> Duration {
@@ -344,7 +643,7 @@ fn duration(appearance: Appearance) -> Duration {
 
 impl Hub {
     pub(super) fn track_osd(&self) -> bool {
-        (self.settings.osd.enabled || self.quick_open)
+        (self.settings.osd.enabled || self.quick_open || self.settings.dpi_accent)
             && self
                 .state
                 .as_ref()
@@ -379,14 +678,13 @@ impl Hub {
                 .detach();
             return;
         }
-        use crate::desktop::overlay;
+        let preview_hub = preview.then(|| cx.weak_entity());
         let screens = overlay::screens(cx);
-        let target =
-            if preview && options.per_screen && screens.iter().any(|s| s.key == options.editing) {
-                &options.editing
-            } else {
-                &options.monitor
-            };
+        let target = if preview && screens.iter().any(|s| s.key == options.editing) {
+            &options.editing
+        } else {
+            &options.monitor
+        };
         let Some(display) = overlay::select(screens, target) else {
             return;
         };
@@ -394,7 +692,12 @@ impl Hub {
             return;
         }
         let appearance = options.appearance(&display.key);
-        let bounds = placement(display.bounds, appearance.position, appearance.scale);
+        let bounds = placement(display.bounds, appearance);
+        let timeout = if preview {
+            duration(appearance).max(PREVIEW_DURATION)
+        } else {
+            duration(appearance)
+        };
         let mut text = Some(text);
         for handle in cx
             .windows()
@@ -402,11 +705,15 @@ impl Hub {
             .filter_map(|w| w.downcast::<Indicator>())
         {
             let _ = handle.update(cx, |indicator, _, cx| {
-                if indicator.display_id == display.id && indicator.bounds == bounds {
+                if indicator.preview.is_some() == preview
+                    && indicator.display_key == display.key
+                    && indicator.bounds == bounds
+                    && !indicator.dragging()
+                {
                     let now = Instant::now();
                     indicator.update_value(text.take().unwrap(), color, now, cx.reduce_motion());
                     indicator.appearance = appearance;
-                    indicator.expires = now + duration(appearance);
+                    indicator.expires = now + timeout;
                     indicator.arm_expiry(handle, cx);
                     cx.notify();
                 }
@@ -430,18 +737,28 @@ impl Hub {
                 ..Default::default()
             },
             move |window, cx| {
-                if let Err(e) = overlay::ignore_input(window) {
+                #[cfg(windows)]
+                if let Err(e) = overlay::remove_frame(window) {
+                    eprintln!("VGN Tools: {e}");
+                }
+                if !preview && let Err(e) = overlay::ignore_input(window) {
                     eprintln!("VGN Tools: {e}");
                 }
                 let now = Instant::now();
                 cx.new(|_| Indicator {
-                    display_id: display.id,
+                    display_key: display.key,
                     bounds,
+                    preview: preview_hub.map(|hub| Preview {
+                        hub,
+                        screen: display.bounds,
+                        drag: None,
+                        move_task: None,
+                    }),
                     text: text.into(),
                     color,
                     change: None,
                     start: now,
-                    expires: now + duration(appearance),
+                    expires: now + timeout,
                     appearance,
                     expiry_task: None,
                 })
@@ -456,17 +773,21 @@ impl Hub {
                 }
             };
             let _ = handle.update(cx, |indicator, _, cx| {
-                if indicator.expiry_task.is_none() {
+                if indicator.expiry_task.is_none() && !indicator.dragging() {
                     indicator.arm_expiry(handle, cx);
                 }
             });
             cx.update(|cx| {
                 for other in cx.windows() {
-                    if other
+                    if let Some(other) = other
                         .downcast::<Indicator>()
-                        .is_some_and(|other| other != handle)
+                        .filter(|other| *other != handle)
                     {
-                        let _ = other.update(cx, |_, w, _| w.remove_window());
+                        let _ = other.update(cx, |indicator, w, _| {
+                            if indicator.preview.is_some() == preview {
+                                w.remove_window();
+                            }
+                        });
                     }
                 }
             });
@@ -488,7 +809,15 @@ mod tests {
         for (row, zones) in [[0, 5, 1], [6, 7, 8], [2, 4, 3]].into_iter().enumerate() {
             for (col, position) in zones.into_iter().enumerate() {
                 assert_eq!(
-                    placement(bounds, position, 100).origin,
+                    placement(
+                        bounds,
+                        Appearance {
+                            position,
+                            scale: 100,
+                            ..Default::default()
+                        }
+                    )
+                    .origin,
                     point(px([-776., -523., -270.][col]), px([124., 370., 616.][row]))
                 );
             }
@@ -501,10 +830,68 @@ mod tests {
             size: size(px(800.), px(600.)),
         };
         for (scale, w, h) in [(50, 123., 30.), (125, 308., 75.), (200, 492., 120.)] {
-            let popup = placement(screen, 3, scale);
+            let popup = placement(
+                screen,
+                Appearance {
+                    position: 3,
+                    scale,
+                    ..Default::default()
+                },
+            );
             assert_eq!(popup.size, size(px(w), px(h)));
             assert_eq!(popup.bottom_right(), point(px(-24.), px(676.)));
         }
+    }
+
+    #[test]
+    fn dragging_clamps_the_popup_and_preserves_relative_travel_as_it_resizes() {
+        let screen = Bounds::new(point(px(-800.), px(100.)), size(px(800.), px(600.)));
+        let mut a = Appearance {
+            scale: 100,
+            ..Default::default()
+        };
+        let mut popup = placement(screen, a);
+        popup.origin = clamp_origin(screen, popup.size, point(px(-900.), px(970.)));
+        assert_eq!(popup.origin, point(px(-800.), px(640.)));
+        a.custom_position = Some(CustomPosition::from_origin(screen, popup));
+        a.layout = Layout::Compact;
+        assert_eq!(placement(screen, a).bottom_left(), screen.bottom_left());
+        assert_eq!(placement(screen, a).size, size(px(196.), px(44.)));
+
+        a.layout = Layout::Standard;
+        popup.origin = point(px(-523.), px(235.));
+        a.custom_position = Some(CustomPosition::from_origin(screen, popup));
+        let resized = Bounds::new(point(px(300.), px(-900.)), size(px(1000.), px(900.)));
+        a.layout = Layout::Minimal;
+        assert_eq!(placement(resized, a).origin, point(px(714.), px(-684.)));
+    }
+
+    #[test]
+    fn custom_positions_persist_per_display_and_zones_restore_only_the_chosen_one() {
+        use OptionChange::*;
+        let mut prefs = Options::default();
+        let left = CustomPosition { x: 3290, y: 7650 };
+        let right = CustomPosition { x: 6250, y: 1200 };
+        prefs.apply(PerScreen("left".into()));
+        prefs.apply(Custom("left".into(), left));
+        prefs.apply(Custom("right".into(), right));
+        prefs.apply(Layout(super::Layout::Minimal));
+        prefs.apply(DpiOutline);
+        prefs.apply(Value(RADIUS, 3));
+        prefs.apply(Value(ANIMATION_SPEED, 175));
+        let mut prefs: Options =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert!(prefs.appearance("left").custom_position == Some(left));
+        let a = prefs.appearance("right");
+        assert!(a.custom_position == Some(right));
+        assert!(a.layout == super::Layout::Minimal && a.dpi_outline);
+        assert_eq!((a.radius, a.animation_speed), (3, 175));
+        assert!(prefs.appearance("unconfigured").custom_position.is_none());
+        prefs.apply(Zone("right".into(), 8));
+        assert_eq!(prefs.current().position, 8);
+        assert!(prefs.current().custom_position.is_none());
+        assert!(prefs.appearance("left").custom_position == Some(left));
+        assert_eq!(prefs.monitor, "cursor");
     }
     #[test]
     fn active_axes_color_and_profile() {

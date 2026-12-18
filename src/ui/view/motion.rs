@@ -138,7 +138,7 @@ impl RenderOnce for Hover {
                 });
             })
             .with_spring("hover-fade", spring, |layer, t| {
-                layer.bg(rgb(INK).opacity(0.11 * t.clamp(0., 1.)))
+                layer.bg(rgb(theme().ink).opacity(0.11 * t.clamp(0., 1.)))
             })
     }
 }

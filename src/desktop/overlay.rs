@@ -1,10 +1,12 @@
-use gpui::{App, Bounds, DisplayId, Pixels, Window};
+use gpui::{App, Bounds, DisplayId, Pixels, Point, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub struct Screen {
     pub key: String,
     pub id: DisplayId,
     pub bounds: Bounds<Pixels>,
+    // Unlike logical Windows display bounds, these share a single desktop scale.
+    pub map_bounds: Bounds<Pixels>,
     pub primary: bool,
     pub pointer: bool,
 }
@@ -26,7 +28,7 @@ pub fn select(mut screens: Vec<Screen>, key: &str) -> Option<Screen> {
 pub fn screens(cx: &App) -> Vec<Screen> {
     use windows_sys::Win32::{
         Foundation::POINT,
-        Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint},
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint},
         UI::WindowsAndMessaging::GetCursorPos,
     };
     let mut pt = POINT::default();
@@ -37,15 +39,36 @@ pub fn screens(cx: &App) -> Vec<Screen> {
     let primary = cx.primary_display().map(|d| d.id());
     cx.displays()
         .into_iter()
-        .map(|d| Screen {
-            key: d
-                .uuid()
-                .map(|id| id.to_string())
-                .unwrap_or_else(|_| u64::from(d.id()).to_string()),
-            id: d.id(),
-            bounds: d.visible_bounds(),
-            primary: Some(d.id()) == primary,
-            pointer: u64::from(d.id()) == monitor as u64,
+        .map(|d| {
+            let id = d.id();
+            let bounds = d.visible_bounds();
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let map_bounds = if unsafe { GetMonitorInfoW(u64::from(id) as _, &mut info) } != 0 {
+                let area = info.rcWork;
+                Bounds::new(
+                    point(px(area.left as f32), px(area.top as f32)),
+                    size(
+                        px((area.right - area.left) as f32),
+                        px((area.bottom - area.top) as f32),
+                    ),
+                )
+            } else {
+                bounds
+            };
+            Screen {
+                key: d
+                    .uuid()
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|_| u64::from(id).to_string()),
+                id,
+                bounds,
+                map_bounds,
+                primary: Some(id) == primary,
+                pointer: u64::from(id) == monitor as u64,
+            }
         })
         .collect()
 }
@@ -112,6 +135,107 @@ pub fn resize_panel(window: &mut Window, bounds: Bounds<Pixels>) -> anyhow::Resu
 }
 
 #[cfg(windows)]
+pub struct Popup {
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    scale: f32,
+    client_offset: (i32, i32),
+}
+
+#[cfg(windows)]
+impl Popup {
+    pub fn new(window: &Window) -> anyhow::Result<Self> {
+        use windows_sys::Win32::{
+            Foundation::{POINT, RECT},
+            Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::GetWindowRect,
+        };
+        let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)?.as_raw() else {
+            anyhow::bail!("Expected a Win32 preview window");
+        };
+        let hwnd = raw.hwnd.get() as _;
+        let mut frame = RECT::default();
+        let mut client = POINT::default();
+        if unsafe { GetWindowRect(hwnd, &mut frame) == 0 || ClientToScreen(hwnd, &mut client) == 0 }
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(Self {
+            hwnd,
+            scale: window.scale_factor(),
+            client_offset: (client.x - frame.left, client.y - frame.top),
+        })
+    }
+
+    pub fn pointer(&self) -> anyhow::Result<Point<Pixels>> {
+        use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(point(
+            px(cursor.x as f32 / self.scale),
+            px(cursor.y as f32 / self.scale),
+        ))
+    }
+
+    pub fn move_to(&self, origin: Point<Pixels>) -> anyhow::Result<()> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let x = (origin.x.as_f32() * self.scale).round() as i32 - self.client_offset.0;
+        let y = (origin.y.as_f32() * self.scale).round() as i32 - self.client_offset.1;
+        if unsafe {
+            SetWindowPos(
+                self.hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub fn remove_frame(window: &Window) -> anyhow::Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    if let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)?.as_raw() {
+        let hwnd = raw.hwnd.get() as _;
+        // GPUI creates overlapped popups. Windows adds a caption whose top
+        // edge remains visible through the transparent corners of the OSD.
+        unsafe {
+            let mut client = windows_sys::Win32::Foundation::RECT::default();
+            let mut origin = windows_sys::Win32::Foundation::POINT::default();
+            if GetClientRect(hwnd, &mut client) == 0
+                || windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin) == 0
+            {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let popup = (style & !(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP;
+            if SetWindowLongW(hwnd, GWL_STYLE, popup as i32) == 0
+                || SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    origin.x,
+                    origin.y,
+                    client.right,
+                    client.bottom,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
+                ) == 0
+            {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 pub fn ignore_input(window: &Window) -> anyhow::Result<()> {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     if let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window)?.as_raw() {
@@ -135,7 +259,6 @@ pub use x11::*;
 #[cfg(target_os = "linux")]
 mod x11 {
     use super::*;
-    use gpui::{point, px, size};
     use x11rb::{
         connection::Connection,
         protocol::{
@@ -175,18 +298,21 @@ mod x11 {
                 key: String::from_utf8_lossy(&name).into_owned(),
                 id,
                 bounds,
+                map_bounds: bounds,
                 primary: m.primary,
                 pointer,
             });
         }
         if result.is_empty() {
+            let bounds = Bounds::new(
+                point(px(0.), px(0.)),
+                size(width, scale * f32::from(root.height_in_pixels)),
+            );
             result.push(Screen {
                 key: "X11".into(),
                 id,
-                bounds: Bounds::new(
-                    point(px(0.), px(0.)),
-                    size(width, scale * f32::from(root.height_in_pixels)),
-                ),
+                bounds,
+                map_bounds: bounds,
                 primary: true,
                 pointer: true,
             });
@@ -233,6 +359,44 @@ mod x11 {
         Ok(())
     }
 
+    pub struct Popup {
+        connection: x11rb::rust_connection::RustConnection,
+        window: u32,
+        scale: f32,
+    }
+
+    impl Popup {
+        pub fn new(window: &Window) -> anyhow::Result<Self> {
+            let RawWindowHandle::Xcb(raw) = HasWindowHandle::window_handle(window)?.as_raw() else {
+                anyhow::bail!("Expected an X11 preview window");
+            };
+            let (connection, _) = x11rb::connect(None)?;
+            Ok(Self {
+                connection,
+                window: raw.window.get(),
+                scale: window.scale_factor(),
+            })
+        }
+
+        pub fn pointer(&self) -> anyhow::Result<Point<Pixels>> {
+            let pointer = self.connection.query_pointer(self.window)?.reply()?;
+            Ok(point(
+                px(f32::from(pointer.root_x) / self.scale),
+                px(f32::from(pointer.root_y) / self.scale),
+            ))
+        }
+
+        pub fn move_to(&self, origin: Point<Pixels>) -> anyhow::Result<()> {
+            let config = x11rb::protocol::xproto::ConfigureWindowAux::new()
+                .x((origin.x.as_f32() * self.scale).round() as i32)
+                .y((origin.y.as_f32() * self.scale).round() as i32);
+            self.connection
+                .configure_window(self.window, &config)?
+                .check()?;
+            Ok(())
+        }
+    }
+
     pub fn ignore_input(window: &Window) -> anyhow::Result<()> {
         if let RawWindowHandle::Xcb(raw) = HasWindowHandle::window_handle(window)?.as_raw() {
             let (c, _) = x11rb::connect(None)?;
@@ -262,6 +426,7 @@ mod tests {
                     key: "external".into(),
                     id: DisplayId::new(1),
                     bounds: Bounds::default(),
+                    map_bounds: Bounds::default(),
                     primary: false,
                     pointer: true,
                 },
@@ -269,6 +434,7 @@ mod tests {
                     key: "laptop".into(),
                     id: DisplayId::new(2),
                     bounds: Bounds::default(),
+                    map_bounds: Bounds::default(),
                     primary: true,
                     pointer: false,
                 },

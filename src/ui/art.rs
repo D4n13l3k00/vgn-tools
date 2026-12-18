@@ -1,115 +1,96 @@
 // VGN Hub: https://hub.vgnlab.com/assets/images-BRj5GHp3.js
 // Front and underside renders are bundled locally. Some finishes share the same base.
-use gpui::{Image, ImageFormat};
-use std::sync::{Arc, LazyLock};
+use gpui::{ImageSource, Resource, SharedString};
 
 pub(super) struct Skin {
     pub name: &'static str,
-    pub top: LazyLock<Arc<Image>>,
-    pub base: LazyLock<Arc<Image>>,
+    pub top: Artwork,
+    pub base: Artwork,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Artwork {
+    path: &'static str,
+    bytes: &'static [u8],
+}
+
+impl From<Artwork> for ImageSource {
+    fn from(art: Artwork) -> Self {
+        Self::Resource(Resource::Embedded(SharedString::new_static(art.path)))
+    }
 }
 
 macro_rules! webp {
     ($name:ident, $suffix:literal) => {
-        LazyLock::new(|| {
-            Arc::new(Image::from_bytes(
-                ImageFormat::Webp,
-                include_bytes!(concat!(
-                    "../../assets/mice/",
-                    stringify!($name),
-                    $suffix,
-                    ".webp"
-                ))
-                .to_vec(),
-            ))
-        })
-    };
-}
-macro_rules! series {
-    (@base $front:ident) => { webp!($front,"Back") };
-    (@base $front:ident => $base:ident) => { webp!($base,"") };
-    ($group:ident, $($front:ident $(=> $base:ident)?),+) => {
-        static $group: &[Skin] = {
-            static SKINS: [Skin; [$(stringify!($front)),+].len()] = [$(Skin {
-                name: stringify!($front),
-                top: webp!($front, ""),
-                base: series!(@base $front $(=> $base)?),
-            }),+];
-            &SKINS
-        };
+        Artwork {
+            path: concat!("mice/", stringify!($name), $suffix, ".webp"),
+            bytes: include_bytes!(concat!(
+                "../../assets/mice/",
+                stringify!($name),
+                $suffix,
+                ".webp"
+            )),
+        }
     };
 }
 
-series!(F1, f1BLACK, f1WHITE);
-series!(F1_MOBA, f1MobaBLACK => f1BLACKBack, f1MobaWHITE => f1WHITEBack);
-series!(F1_PRO, f1ProMaxBLACK => f1BLACKBack, f1ProMaxWHITE => f1WHITEBack, f1ProMaxCUJOH, f1ProMaxKUJO, f1ProMaxRANNI, f1ProMaxTARNISHED);
-series!(F1_SE, f1SEBLACK, f1SEWHITE, f1SEBLUE, f1SEROSERED);
-series!(F2, f2BLACK, f2WHITE, f2PINK, f2GREEN);
-series!(Y2, y2BLACK, y2BLUE, y2WHITE);
-series!(
-    Y2_MASTER,
-    y2MasterBLACK,
-    y2MasterWHITE,
-    y2MasterBLUE,
-    y2MasterPINK,
-    y2MasterORANGE
-);
-series!(
-    D3,
-    dragonfly3BLACK,
-    dragonfly3WHITE,
-    dragonfly3ROSERED,
-    dragonfly3PANDA,
-    dragonfly3ORANGE,
-    dragonfly3BLUE
-);
-series!(
-    KING,
-    kingSILVER,
-    kingWHITE,
-    kingCRYSTALSILVER,
-    kingCHERRYPINK,
-    kingCHERRYPINKS,
-    kingMINTGREEN
-);
-series!(
-    F2_MASTER,
-    f2MasterBLACK,
-    f2MasterWHITE,
-    f2MasterBLACKFAN,
-    f2MasterGREEN,
-    f2MasterMAGENTA,
-    f2MasterPINK,
-    f2MasterRACINGGREEN,
-    f2MasterRACINGRED,
-    f2MasterSUPERCARRED
-);
-series!(F1_V2, f1V2BLACK, f1V2WHITE, f1V2ROSERED);
-series!(F1_V2_PLUS, f1V2JiaBLACK, f1V2JiaWHITE, f1V2JiaROSERED);
-series!(F1_V5, f1V5BLACK, f1V5WHITE, f1V5ROSERED, f1V5CPRED);
-series!(
-    F1_V5_ULTRA,
-    f1V5UltraBLACK,
-    f1V5UltraWHITE,
-    f1V5UltraROSERED
-);
-series!(FALCON, falcon3BLACK, falcon3WHITE, falcon3SUPERCARRED);
-series!(
-    D3_MINI,
-    dragonfly3MiniHHZS,
-    dragonfly3MiniLZZS,
-    dragonfly3MiniWHITE,
-    dragonfly3MiniBLACK
-);
-series!(
-    D3_MINI_SE,
-    dragonfly3MiniSEROSERED,
-    dragonfly3MiniSEWHITE,
-    dragonfly3MiniSEBLACK
-);
-series!(F2_V2, f2BLACK);
-series!(D3_RT, dragonfly3WHITE);
-series!(M3, dragonflyM3WHITE, dragonflyM3BLACK);
+macro_rules! catalog {
+    (@base $front:ident) => { webp!($front, "Back") };
+    (@base $front:ident => $base:ident) => { webp!($base, "") };
+    ($($group:ident { $($front:ident $(=> $base:ident)?),+ }),+ $(,)?) => {
+        $(static $group: &[Skin] = &[$(Skin {
+            name: stringify!($front),
+            top: webp!($front, ""),
+            base: catalog!(@base $front $(=> $base)?),
+        }),+];)+
+
+        pub(super) fn load(path: &str) -> Option<&'static [u8]> {
+            if !path.starts_with("mice/") {
+                return None;
+            }
+            [$($group),+]
+                .into_iter()
+                .flatten()
+                .flat_map(|skin| [skin.top, skin.base])
+                .find(|art| art.path == path)
+                .map(|art| art.bytes)
+        }
+    };
+}
+
+catalog! {
+    F1 { f1BLACK, f1WHITE },
+    F1_MOBA { f1MobaBLACK => f1BLACKBack, f1MobaWHITE => f1WHITEBack },
+    F1_PRO {
+        f1ProMaxBLACK => f1BLACKBack, f1ProMaxWHITE => f1WHITEBack,
+        f1ProMaxCUJOH, f1ProMaxKUJO, f1ProMaxRANNI, f1ProMaxTARNISHED
+    },
+    F1_SE { f1SEBLACK, f1SEWHITE, f1SEBLUE, f1SEROSERED },
+    F2 { f2BLACK, f2WHITE, f2PINK, f2GREEN },
+    Y2 { y2BLACK, y2BLUE, y2WHITE },
+    Y2_MASTER { y2MasterBLACK, y2MasterWHITE, y2MasterBLUE, y2MasterPINK, y2MasterORANGE },
+    D3 {
+        dragonfly3BLACK, dragonfly3WHITE, dragonfly3ROSERED,
+        dragonfly3PANDA, dragonfly3ORANGE, dragonfly3BLUE
+    },
+    KING {
+        kingSILVER, kingWHITE, kingCRYSTALSILVER, kingCHERRYPINK, kingCHERRYPINKS, kingMINTGREEN
+    },
+    F2_MASTER {
+        f2MasterBLACK, f2MasterWHITE, f2MasterBLACKFAN, f2MasterGREEN, f2MasterMAGENTA,
+        f2MasterPINK, f2MasterRACINGGREEN, f2MasterRACINGRED, f2MasterSUPERCARRED
+    },
+    F1_V2 { f1V2BLACK, f1V2WHITE, f1V2ROSERED },
+    F1_V2_PLUS { f1V2JiaBLACK, f1V2JiaWHITE, f1V2JiaROSERED },
+    F1_V5 { f1V5BLACK, f1V5WHITE, f1V5ROSERED, f1V5CPRED },
+    F1_V5_ULTRA { f1V5UltraBLACK, f1V5UltraWHITE, f1V5UltraROSERED },
+    FALCON { falcon3BLACK, falcon3WHITE, falcon3SUPERCARRED },
+    D3_MINI { dragonfly3MiniHHZS, dragonfly3MiniLZZS, dragonfly3MiniWHITE, dragonfly3MiniBLACK },
+    D3_MINI_SE { dragonfly3MiniSEROSERED, dragonfly3MiniSEWHITE, dragonfly3MiniSEBLACK },
+    F2_V2 { f2BLACK },
+    D3_RT { dragonfly3WHITE },
+    M3 { dragonflyM3WHITE, dragonflyM3BLACK },
+}
 
 type Selection = (&'static [Skin], &'static str);
 
@@ -214,5 +195,18 @@ mod tests {
         assert_eq!(choose(Some((118, 8))), "f2PINK");
         assert_eq!(choose(Some((2, 6))), "f1MobaBLACK");
         assert_eq!(select(0x1a3b, None).1, select(0x1042, None).1);
+    }
+
+    #[test]
+    fn finishes_sharing_an_underside_use_the_same_embedded_resource() {
+        let ImageSource::Resource(Resource::Embedded(base)) = F1_MOBA[0].base.into() else {
+            panic!("base must be a window-cacheable embedded resource");
+        };
+        let ImageSource::Resource(Resource::Embedded(shared)) = F1_PRO[0].base.into() else {
+            panic!("base must be a window-cacheable embedded resource");
+        };
+        assert_eq!(base, shared);
+        assert_eq!(&load(base.as_ref()).unwrap()[8..12], b"WEBP");
+        assert!(load("mice/f1MobaBLACKBack.webp").is_none());
     }
 }

@@ -12,6 +12,7 @@ const APP_NAME: &str = "VGN Tools";
 pub struct Preferences {
     pub percentage: bool,
     pub notifications: bool,
+    pub full_alert: bool,
     pub recalculate: bool,
     pub thresholds: BTreeSet<u8>,
 }
@@ -21,6 +22,7 @@ impl Default for Preferences {
         Self {
             percentage: true,
             notifications: true,
+            full_alert: false,
             recalculate: true,
             thresholds: [5, 10, 20].into(),
         }
@@ -90,6 +92,47 @@ impl Monitor {
     }
 }
 
+#[derive(Default)]
+pub struct FullMonitor {
+    phase: FullPhase,
+}
+
+#[derive(Default)]
+enum FullPhase {
+    #[default]
+    Idle,
+    Charging,
+    Full,
+}
+
+impl FullMonitor {
+    pub fn disconnect(&mut self) {
+        if matches!(self.phase, FullPhase::Charging) {
+            self.phase = FullPhase::Idle;
+        }
+    }
+
+    pub fn observe(&mut self, level: Option<u8>, charging: bool, enabled: bool) -> bool {
+        let Some(level) = level else {
+            self.disconnect();
+            return false;
+        };
+        if matches!(self.phase, FullPhase::Charging) && level == 100 {
+            self.phase = FullPhase::Full;
+            return enabled;
+        }
+        // A little hysteresis keeps oscillation around 100% in the same charge.
+        if !matches!(self.phase, FullPhase::Full) || level <= 97 {
+            self.phase = if charging && level < 100 {
+                FullPhase::Charging
+            } else {
+                FullPhase::Idle
+            };
+        }
+        false
+    }
+}
+
 pub fn notify(model: &str, level: u8) -> Result<()> {
     show_notification(
         &tf!(
@@ -107,6 +150,20 @@ pub fn notify(model: &str, level: u8) -> Result<()> {
     ))
 }
 
+pub fn notify_full(model: &str) -> Result<()> {
+    show_notification(
+        &tf!("{model} · заряд 100%", "{model} · 100% charged"),
+        t!(
+            "Аккумулятор полностью заряжен.",
+            "Your mouse is fully charged."
+        ),
+    )
+    .context(t!(
+        "Не удалось отправить уведомление о полной зарядке",
+        "Could not send full charge notification"
+    ))
+}
+
 pub fn notify_test() -> Result<()> {
     show_notification(
         t!(
@@ -114,8 +171,8 @@ pub fn notify_test() -> Result<()> {
             "VGN Tools · Test notification"
         ),
         t!(
-            "Здесь появится предупреждение о низком заряде мыши.",
-            "Low battery warnings for your mouse will appear here."
+            "Здесь появятся уведомления о заряде мыши.",
+            "Battery alerts for your mouse will appear here."
         ),
     )
     .context(t!(
@@ -189,5 +246,38 @@ mod tests {
         assert!(m.observe(&restored, Some(0), false));
         p.thresholds.insert(100);
         assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn full_charge_needs_an_observed_charge_and_alerts_once() {
+        let mut monitor = FullMonitor::default();
+        assert!(!monitor.observe(Some(100), true, true));
+        assert!(!monitor.observe(Some(85), true, true));
+        assert!(monitor.observe(Some(100), false, true));
+        assert!(!monitor.observe(Some(99), true, true));
+        assert!(!monitor.observe(Some(100), true, true));
+        assert!(!monitor.observe(Some(96), true, true));
+        assert!(monitor.observe(Some(100), true, true));
+    }
+
+    #[test]
+    fn no_full_alert_after_lost_connection_or_enabling_at_full_charge() {
+        let mut monitor = FullMonitor::default();
+        assert!(!monitor.observe(Some(98), true, true));
+        assert!(!monitor.observe(None, false, true));
+        assert!(!monitor.observe(Some(100), false, true));
+        assert!(!monitor.observe(Some(95), true, false));
+        assert!(!monitor.observe(Some(100), true, false));
+        assert!(!monitor.observe(Some(100), true, true));
+    }
+
+    #[test]
+    fn existing_settings_keep_full_charge_alerts_off_until_enabled() {
+        let mut prefs: Preferences = serde_json::from_str("{\"thresholds\":[20]}").unwrap();
+        assert!(!prefs.full_alert);
+        prefs.full_alert = true;
+        let restored: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert!(restored.full_alert);
     }
 }

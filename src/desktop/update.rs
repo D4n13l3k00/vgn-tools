@@ -1,5 +1,6 @@
 mod apply;
 mod restart;
+mod transfer;
 
 use anyhow::{Context, Result, ensure};
 pub use apply::{Outcome, install, save_as};
@@ -10,12 +11,13 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Read, Seek, Write},
+    io::{Read, Seek},
     path::Path,
-    process::{Command, Stdio},
     sync::LazyLock,
 };
 use tempfile::NamedTempFile;
+use transfer::fetch;
+pub use transfer::{Control, Stage, Transfer};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 // Only the build may select an update source. Never take it from an imported profile.
@@ -192,80 +194,21 @@ fn repo() -> Result<&'static str> {
     Ok(repo)
 }
 
-fn fetch(url: &str, limit: u64, out: &mut impl Write) -> Result<()> {
-    #[cfg(windows)]
-    let mut cmd = {
-        use std::os::windows::process::CommandExt;
-        let system = std::env::var_os("SystemRoot").context(t!(
-            "Не найден каталог Windows",
-            "Could not find the Windows directory"
-        ))?;
-        let mut cmd = Command::new(Path::new(&system).join("System32\\curl.exe"));
-        cmd.creation_flags(0x08000000);
-        cmd
-    };
-    #[cfg(target_os = "linux")]
-    let mut cmd = Command::new("/usr/bin/curl");
-    let mut child = cmd
-        .args([
-            "--disable",
-            "--silent",
-            "--fail",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "4",
-            "--connect-timeout",
-            "8",
-            "--max-time",
-            "120",
-            "--user-agent",
-            concat!("VGN-Tools/", env!("CARGO_PKG_VERSION")),
-            url,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context(t!(
-            "Не удалось запустить системный curl",
-            "Could not run the system curl"
-        ))?;
-    let copied = io::copy(&mut child.stdout.take().unwrap().take(limit + 1), out);
-    let status = child.wait()?;
-    ensure!(
-        copied? <= limit,
-        t!(
-            "Ответ GitHub слишком большой",
-            "GitHub response is too large"
-        )
-    );
-    ensure!(
-        status.success(),
-        t!(
-            "Не удалось скачать данные с GitHub",
-            "Could not download data from GitHub"
-        )
-    );
-    Ok(())
-}
-
 pub fn check() -> Result<Option<Update>> {
     let mut json = Vec::new();
     fetch(
         &format!("https://api.github.com/repos/{}/releases/latest", repo()?),
         2 * 1024 * 1024,
         &mut json,
+        None,
     )?;
     let Some(update) = select(serde_json::from_slice(&json)?, &Version::parse(VERSION)?)? else {
         return Ok(None);
     };
     let mut manifest = Vec::new();
     let mut signature = Vec::new();
-    fetch(&update.url("SHA256SUMS")?, 8192, &mut manifest)?;
-    fetch(&update.url("SHA256SUMS.sig")?, 64, &mut signature)?;
+    fetch(&update.url("SHA256SUMS")?, 8192, &mut manifest, None)?;
+    fetch(&update.url("SHA256SUMS.sig")?, 64, &mut signature, None)?;
     let mut key = [0; 32];
     hex::decode_to_slice(PUBLIC_KEY.trim(), &mut key)?;
     ensure!(
@@ -287,9 +230,17 @@ impl Update {
         ))
     }
 
-    fn download(&self, dir: &Path) -> Result<NamedTempFile> {
-        let mut file = NamedTempFile::new_in(dir)?;
-        fetch(&self.url(&self.name)?, self.size, &mut file)?;
+    fn download(&self, dir: &Path, transfer: &Transfer) -> Result<NamedTempFile> {
+        let mut file = NamedTempFile::new_in(dir).context(t!(
+            "Не удалось создать временный файл обновления",
+            "Could not create a temporary update file"
+        ))?;
+        let received = fetch(&self.url(&self.name)?, self.size, &mut file, Some(transfer))?;
+        ensure!(
+            received == self.size,
+            t!("Загрузка прервалась", "Download was interrupted")
+        );
+        transfer.verifying(received)?;
         verify(&mut file, self)?;
         #[cfg(unix)]
         if channel() == Channel::Portable {
@@ -303,10 +254,6 @@ impl Update {
 }
 
 fn verify(file: &mut NamedTempFile, update: &Update) -> Result<()> {
-    ensure!(
-        file.as_file().metadata()?.len() == update.size,
-        t!("Загрузка прервалась", "Download was interrupted")
-    );
     file.rewind()?;
     let mut hasher = Sha256::new();
     let mut buf = [0; 32768];
@@ -330,6 +277,7 @@ fn verify(file: &mut NamedTempFile, update: &Update) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     fn release(tag: &str) -> Release {
         let version = Version::parse("1.10.0").unwrap();
         Release {

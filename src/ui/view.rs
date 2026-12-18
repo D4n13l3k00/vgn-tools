@@ -5,27 +5,21 @@ mod palette;
 mod preferences;
 pub(crate) mod quick;
 mod releases;
-use super::settings::{accent, mix};
+mod theme;
+use super::settings::mix;
 use super::*;
 use gpui::{
     Animation, AnimationExt, Context, DispatchPhase, Div, Entity, FontWeight, KeyUpEvent,
     ModifiersChangedEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription,
-    WeakEntity, Window, canvas, div, px, rgb,
+    WeakEntity, Window, canvas, div, rgb,
 };
 use std::time::Duration;
+use theme::{accent, px, theme};
 
 fn transition(ms: u64) -> Animation {
     Animation::new(Duration::from_millis(ms)).with_easing(|t| 1. - (1. - t).powi(3))
 }
 
-const BG: u32 = 0x080808;
-const SIDE: u32 = 0x141414;
-const PANEL: u32 = 0x1f1f1f;
-const BUTTON: u32 = 0x363636;
-const INK: u32 = 0xffffff;
-const MUTED: u32 = 0xb2b2b2;
-const RED: u32 = 0xff826e;
-const HEADER: u32 = 0x101010;
 const SIDEBAR_WIDTH: f32 = 268.;
 const GUTTER: f32 = 16.;
 use motion::Caption;
@@ -40,7 +34,7 @@ fn panel() -> Div {
     column()
         .gap_2()
         .rounded_lg()
-        .bg(rgb(PANEL))
+        .bg(rgb(theme().panel))
         .p(px(GUTTER))
         .flex_shrink_0()
 }
@@ -55,7 +49,7 @@ fn section_edge() -> impl IntoElement {
                 return;
             }
             edge.size.height = scrolled.min(px(24.));
-            let color = rgb(BG);
+            let color = rgb(theme().bg);
             let mut header = edge;
             header.origin.y -= edge.size.height;
             window.paint_drop_shadows(
@@ -81,7 +75,10 @@ fn section_edge() -> impl IntoElement {
 }
 
 fn note(text: impl Into<SharedString>) -> Div {
-    div().text_sm().text_color(rgb(MUTED)).child(text.into())
+    div()
+        .text_sm()
+        .text_color(rgb(theme().muted))
+        .child(text.into())
 }
 fn title(text: impl Into<SharedString>) -> Div {
     div()
@@ -107,13 +104,13 @@ fn clickable(
         .flex_shrink_0()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .bg(rgb(if primary { accent() } else { BUTTON }))
-        .text_color(rgb(if primary { BG } else { INK }))
+        .bg(rgb(if primary { accent() } else { theme().button }))
+        .text_color(rgb(if primary { theme().bg } else { theme().ink }))
         .active(move |d| {
             d.bg(rgb(if primary {
-                mix(accent(), BG, 15)
+                mix(accent(), theme().bg, 15)
             } else {
-                0x272727
+                theme().hover
             }))
         })
         .on_click(cx.listener(move |hub, _, window, cx| {
@@ -168,7 +165,8 @@ fn label(key: Key) -> SharedString {
 }
 fn value(key: Key, v: i32) -> String {
     match key {
-        osd::OPACITY | osd::BACKGROUND | osd::SCALE => format!("{v}%"),
+        osd::OPACITY | osd::BACKGROUND | osd::SCALE | osd::ANIMATION_SPEED => format!("{v}%"),
+        osd::RADIUS => tf!("{} пикс.", "{} px", v),
         osd::DURATION => tf!("{} мс", "{} ms", v),
         Key::Profile | Key::ActiveDpi => format!("{}", v + 1),
         Key::Extra("Цвет подсветки приёмника") | Key::Color(_) => {
@@ -287,6 +285,8 @@ impl Hub {
             osd::BACKGROUND => t!("Фон", "Background").into(),
             osd::DURATION => t!("Длительность", "Duration").into(),
             osd::SCALE => t!("Размер индикатора", "Indicator size").into(),
+            osd::RADIUS => t!("Радиус углов", "Corner radius").into(),
+            osd::ANIMATION_SPEED => t!("Скорость анимации", "Animation speed").into(),
             Key::DpiX(i)
                 if !self.split_axes
                     && self
@@ -796,6 +796,9 @@ impl Hub {
                         .child(button(cx, "cancel", t!("Отмена", "Cancel"), false, Action::Cancel)),
                 );
         }
+        if self.page == Page::Battery {
+            return self.power_page(cx);
+        }
         let Some(state) = &self.state else {
             if self.busy {
                 return panel().child(title(t!("Подключение…", "Connecting…")));
@@ -825,7 +828,6 @@ impl Hub {
             )));
         };
         match self.page {
-            Page::Battery => self.power_page(cx),
             Page::Macros => self.macros(state, cx),
             Page::Buttons => self.buttons(state, cx),
             Page::Device => {
@@ -908,7 +910,7 @@ fn modal(id: &'static str, card: Div, width: f32) -> Div {
         .occlude()
         .w(px(width))
         .border_1()
-        .border_color(rgb(0x505050))
+        .border_color(rgb(theme().border))
         .shadow_lg();
     motion::popup(id, card, div().bg(gpui::rgba(0x00000088)), 0.)
 }
@@ -1001,7 +1003,7 @@ impl Hub {
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .bg(rgb(SIDE))
+            .bg(rgb(theme().side))
             .p(px(GUTTER))
             .gap_2()
             .child(
@@ -1012,7 +1014,7 @@ impl Hub {
                         card.relative().left(px(-10. * (1. - t))).opacity(t)
                     }),
             )
-            .child(div().h(px(1.)).bg(rgb(BUTTON)).my_1());
+            .child(div().h(px(1.)).bg(rgb(theme().button)).my_1());
         let mut nav = column().gap_1();
         let mut indicator = None;
         for (i, page) in Page::ALL
@@ -1052,20 +1054,20 @@ impl Hub {
                             item.pl(px(GUTTER + t * 4.))
                                 .bg(Rgba::interpolate(
                                     rgb(if active {
-                                        mix(BUTTON, accent(), 6)
+                                        mix(theme().button, accent(), 6)
                                     } else {
-                                        SIDE
+                                        theme().side
                                     }),
                                     rgb(if active {
-                                        mix(BUTTON, accent(), 12)
+                                        mix(theme().button, accent(), 12)
                                     } else {
-                                        0x2a2a2a
+                                        theme().hover
                                     }),
                                     t,
                                 ))
                                 .text_color(Rgba::interpolate(
-                                    rgb(if active { INK } else { MUTED }),
-                                    rgb(INK),
+                                    rgb(if active { theme().ink } else { theme().muted }),
+                                    rgb(theme().ink),
                                     t,
                                 ))
                         },
@@ -1117,7 +1119,7 @@ impl Hub {
             .flex_shrink_0()
             .h(px(52.))
             .px(px(GUTTER))
-            .bg(rgb(HEADER))
+            .bg(rgb(theme().header))
             .child(controls::brand())
             .child(releases::badge(&self.updates, cx))
             .child(space())
@@ -1138,7 +1140,9 @@ impl Hub {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(Caption(
                                 "page-title",
-                                if self.state.is_some() || self.page == Page::App {
+                                if self.state.is_some()
+                                    || matches!(self.page, Page::App | Page::Battery)
+                                {
                                     page_name(self.page)
                                 } else {
                                     page_name(Page::Device)
@@ -1152,7 +1156,11 @@ impl Hub {
                             note(self.status.clone())
                                 .min_w_0()
                                 .flex_shrink_1()
-                                .text_color(rgb(if self.error { RED } else { MUTED })),
+                                .text_color(rgb(if self.error {
+                                    theme().red
+                                } else {
+                                    theme().muted
+                                })),
                         )
                     }),
             );
@@ -1208,10 +1216,15 @@ impl Hub {
 
 impl Render for Hub {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::scale_window(window, self.settings.scale);
+        self.geometry.foreground = window.is_window_active() && window.is_visible();
         let closing = self.update_dialog.exit_progress(window, cx);
-        self.window_icon.sync(window, accent());
+        self.window_icon.sync(window, settings::accent());
         self.power.track_dpi(
-            (self.page == Page::Dpi || self.settings.osd.enabled || self.quick_open)
+            (self.page == Page::Dpi
+                || self.settings.osd.enabled
+                || self.quick_open
+                || self.settings.dpi_accent)
                 && self
                     .state
                     .as_ref()
@@ -1246,12 +1259,13 @@ impl Render for Hub {
             None
         };
         div()
+            .image_cache(gpui::retain_all("mouse-art"))
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(INK))
+            .bg(rgb(theme().bg))
+            .text_color(rgb(theme().ink))
             .text_base()
             .track_focus(&self.focus)
             .on_mouse_move(cx.listener(|hub, e: &MouseMoveEvent, _, cx| {

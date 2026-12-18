@@ -89,13 +89,7 @@ impl Hub {
                 )))
             });
         if let Some(i) = initial {
-            let selected = if prefs.per_screen {
-                edited
-            } else if prefs.monitor == "cursor" {
-                None
-            } else {
-                target
-            };
+            let selected = if prefs.per_screen { edited } else { initial };
             card = card
                 .child(
                     column()
@@ -114,17 +108,10 @@ impl Hub {
                                     Action::Osd(PerScreen(self.screens[i].key.clone())),
                                 )),
                         )
-                        .child(note(if fixed {
-                            t!(
-                                "Нажмите зону, чтобы выбрать монитор и положение индикатора.",
-                                "Choose a zone to set the display and indicator position."
-                            )
-                        } else {
-                            t!(
-                                "Нажмите зону, чтобы выбрать положение индикатора.",
-                                "Choose a zone to set the indicator position."
-                            )
-                        })),
+                        .child(note(t!(
+                            "Выберите зону на мониторе для предпросмотра. После перетаскивания нажмите зону, чтобы снова привязать индикатор.",
+                            "Choose a zone on a display to preview there. After dragging, choose a zone to snap the indicator back."
+                        ))),
                 )
                 .child(self.osd_monitor_map(selected, cx));
         } else {
@@ -142,8 +129,53 @@ impl Hub {
             });
         }
         if !prefs.per_screen || edited.is_some() {
-            card = card.child(note(t!("Непрозрачность", "Opacity")));
-            for keys in [[osd::OPACITY, osd::BACKGROUND], [osd::DURATION, osd::SCALE]] {
+            let appearance = prefs.current();
+            let mut layouts = row().flex_wrap();
+            for (id, layout, label) in [
+                (
+                    "standard",
+                    osd::Layout::Standard,
+                    t!("Стандартный", "Standard"),
+                ),
+                ("compact", osd::Layout::Compact, t!("Компактный", "Compact")),
+                (
+                    "minimal",
+                    osd::Layout::Minimal,
+                    t!("Минимальный", "Minimal"),
+                ),
+            ] {
+                layouts = layouts.child(button(
+                    cx,
+                    format!("osd-layout-{id}"),
+                    label,
+                    appearance.layout == layout,
+                    Action::Osd(Layout(layout)),
+                ));
+            }
+            card = card
+                .child(
+                    column()
+                        .gap_1()
+                        .child(note(t!("Вид индикатора", "Indicator layout")))
+                        .child(layouts),
+                )
+                .child(
+                    row()
+                        .child(t!("Обводка цветом DPI", "DPI-colored outline"))
+                        .child(space())
+                        .child(controls::toggle(
+                            cx,
+                            "osd-dpi-outline",
+                            appearance.dpi_outline,
+                            Action::Osd(DpiOutline),
+                        )),
+                )
+                .child(note(t!("Непрозрачность", "Opacity")));
+            for keys in [
+                [osd::OPACITY, osd::BACKGROUND],
+                [osd::DURATION, osd::SCALE],
+                [osd::RADIUS, osd::ANIMATION_SPEED],
+            ] {
                 card = card.child(row().gap_5().items_start().children(keys.map(|key| {
                     self.slider(&prefs.setting(key).unwrap(), cx)
                         .flex_1()
@@ -165,7 +197,12 @@ impl Hub {
                     Action::Osd(Fullscreen),
                 )),
         )
-        .child(preview)
+        .when(initial.is_some(), |p| {
+            p.child(preview.child(note(t!(
+                "Перетащите окно предпросмотра в нужное место.",
+                "Drag the preview to the position you want."
+            ))))
+        })
     }
 
     fn osd_monitor_map(&self, selected: Option<usize>, cx: &Context<Self>) -> Div {
@@ -181,10 +218,10 @@ impl Hub {
                 f32::INFINITY,
             ),
             |(left, top, right, bottom, shortest), s| {
-                let x = f32::from(s.bounds.origin.x);
-                let y = f32::from(s.bounds.origin.y);
-                let w = f32::from(s.bounds.size.width);
-                let h = f32::from(s.bounds.size.height);
+                let x = f32::from(s.map_bounds.origin.x);
+                let y = f32::from(s.map_bounds.origin.y);
+                let w = f32::from(s.map_bounds.size.width);
+                let h = f32::from(s.map_bounds.size.height);
                 (
                     left.min(x),
                     top.min(y),
@@ -227,25 +264,29 @@ impl Hub {
             .flex_shrink_0()
             .children(self.screens.iter().enumerate().map(|(i, s)| {
                 let selected = selected == Some(i);
-                let position = prefs.appearance(&s.key).position;
-                let bounds = s.bounds;
+                let appearance = prefs.appearance(&s.key);
+                let bounds = s.map_bounds;
+                let frame_w = px(bounds.size.width.as_f32() * scale - 4.);
+                let frame_h = px(bounds.size.height.as_f32() * scale - 4.);
                 column()
                     .absolute()
                     .left(px((f32::from(bounds.origin.x) - left) * scale + 2.))
                     .top(px((f32::from(bounds.origin.y) - top) * scale + 2.))
-                    .w(px(f32::from(bounds.size.width) * scale - 4.))
-                    .h(px(f32::from(bounds.size.height) * scale - 4.))
+                    .w(frame_w)
+                    .h(frame_h)
                     .gap_1()
                     .p_1()
                     .rounded_md()
-                    .bg(rgb(SIDE))
+                    .bg(rgb(theme().side))
                     .border_1()
-                    .border_color(rgb(if selected { color } else { BUTTON }))
+                    .border_color(rgb(if selected { color } else { theme().button }))
                     .children(zones.map(|zones| {
                         div().flex().flex_1().min_h_0().gap_1().children(zones.map(
                             |(zone, label)| {
-                                let active = zone == position && (selected || common_cursor);
-                                let saved = zone == position && prefs.per_screen;
+                                let is_zone = appearance.custom_position.is_none()
+                                    && zone == appearance.position;
+                                let active = is_zone && (selected || common_cursor);
+                                let saved = is_zone && prefs.per_screen;
                                 clickable(
                                     cx,
                                     format!("osd-zone-{}-{zone}", s.key),
@@ -264,14 +305,44 @@ impl Hub {
                                 .justify_center()
                                 .rounded_sm()
                                 .border_1()
-                                .border_color(rgb(INK).opacity(0.))
-                                .hover(|d| d.border_color(rgb(MUTED)))
-                                .focus_visible(|d| d.border_color(rgb(INK)))
-                                .when(saved && !active, |d| d.bg(rgb(mix(BUTTON, color, 35))))
+                                .border_color(rgb(theme().ink).opacity(0.))
+                                .hover(|d| d.border_color(rgb(theme().muted)))
+                                .focus_visible(|d| d.border_color(rgb(theme().ink)))
+                                .when(saved && !active, |d| {
+                                    d.bg(rgb(mix(theme().button, color, 35)))
+                                })
                                 .when(zone == 7, |d| d.child((i + 1).to_string()))
                             },
                         ))
                     }))
+                    .when(
+                        appearance.custom_position.is_some()
+                            && (selected || common_cursor || prefs.per_screen),
+                        |d| {
+                            let popup = osd::placement(s.bounds, appearance);
+                            let offset = popup.origin - s.bounds.origin;
+                            let dx = frame_w / s.bounds.size.width;
+                            let dy = frame_h / s.bounds.size.height;
+                            let w = (popup.size.width * dx).max(px(12.));
+                            let h = (popup.size.height * dy).max(px(6.));
+                            let x = (offset.x * dx - (w - popup.size.width * dx) / 2.)
+                                .clamp(px(0.), frame_w - w);
+                            let y = (offset.y * dy - (h - popup.size.height * dy) / 2.)
+                                .clamp(px(0.), frame_h - h);
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(x)
+                                    .top(y)
+                                    .w(w)
+                                    .h(h)
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(rgb(color))
+                                    .bg(rgb(color).opacity(0.35)),
+                            )
+                        },
+                    )
             }));
         div().flex().justify_center().child(
             div()
@@ -340,7 +411,7 @@ impl Hub {
                     .bottom_0()
                     .w_full()
                     .h(px(1.))
-                    .bg(rgb(BUTTON)),
+                    .bg(rgb(theme().button)),
             )
             .children(tabs.iter().map(|&(tab, name)| {
                 let active = tab == self.settings_tab;
@@ -362,9 +433,9 @@ impl Hub {
                 .justify_center()
                 .bg(gpui::rgba(0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if active { accent() } else { MUTED }))
+                .text_color(rgb(if active { accent() } else { theme().muted }))
                 .when(!active, |item| {
-                    item.hover(|d| d.text_color(rgb(INK)))
+                    item.hover(|d| d.text_color(rgb(theme().ink)))
                         .child(motion::Hover { round: false })
                 })
                 .child(name)
@@ -395,13 +466,92 @@ impl Hub {
             SettingsTab::Updates => self.update_preferences(cx),
         };
         if let Some(message) = &self.settings.warning {
-            body = body.child(note(message.clone()).text_color(rgb(RED)));
+            body = body.child(note(message.clone()).text_color(rgb(theme().red)));
         }
         body
     }
 
+    fn appearance_preferences(&self, cx: &Context<Self>) -> Div {
+        use settings::Theme::*;
+        let s = &self.settings;
+        panel()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(title(t!("Тема", "Theme")))
+                    .child(space())
+                    .children(
+                        [
+                            ("dark", t!("Тёмная", "Dark"), Dark),
+                            ("light", t!("Светлая", "Light"), Light),
+                            ("auto", t!("Как в системе", "System"), System),
+                        ]
+                        .map(|(id, label, theme)| {
+                            button(
+                                cx,
+                                format!("theme-{id}"),
+                                label,
+                                s.theme == theme,
+                                Action::Theme(theme),
+                            )
+                        }),
+                    ),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(t!("Масштаб интерфейса", "Interface scale"))
+                    .child(space())
+                    .children([85, 90, 100, 110, 125].map(|n| {
+                        button(
+                            cx,
+                            format!("scale-{n}"),
+                            format!("{n}%"),
+                            s.scale == n,
+                            Action::Scale(n),
+                        )
+                    })),
+            )
+            .when(theme::limited(s.scale), |p| {
+                p.child(note(t!(
+                    "Увеличьте ширину окна, чтобы применить выбранный масштаб.",
+                    "Widen the window to use the selected scale."
+                )))
+            })
+            .child(
+                row()
+                    .child(t!("Анимации", "Animations"))
+                    .child(space())
+                    .child(controls::toggle(
+                        cx,
+                        "animations",
+                        s.animations,
+                        Action::Animations,
+                    )),
+            )
+            .child(
+                row()
+                    .child(t!(
+                        "Запоминать размер и положение окна",
+                        "Remember window size and position"
+                    ))
+                    .child(space())
+                    .child(controls::toggle(
+                        cx,
+                        "remember-window",
+                        s.remember_window,
+                        Action::RememberWindow,
+                    )),
+            )
+    }
+
     fn interface_preferences(&self, cx: &Context<Self>) -> Div {
-        let current = self.settings.accent;
+        let follow = self.settings.dpi_accent;
+        let current = if follow {
+            self.dpi_color().unwrap_or(self.settings.accent)
+        } else {
+            self.settings.accent
+        };
         let mut choices = row().flex_wrap();
         for color in [
             DEFAULT_ACCENT,
@@ -417,9 +567,13 @@ impl Hub {
                 pill(cx, format!("accent-{color}"), false, Action::Accent(color))
                     .size_8()
                     .p(px(3.))
-                    .bg(rgb(PANEL))
+                    .bg(rgb(theme().panel))
                     .border_1()
-                    .border_color(rgb(if current == color { INK } else { PANEL }))
+                    .border_color(rgb(if current == color {
+                        theme().ink
+                    } else {
+                        theme().panel
+                    }))
                     .child(div().size_full().rounded_full().bg(rgb(color))),
             );
         }
@@ -432,11 +586,34 @@ impl Hub {
                 .child(format!("#{current:06X}")),
         );
         column()
+            .child(self.appearance_preferences(cx))
             .child(
                 panel()
                     .child(title(t!("Акцентный цвет", "Accent color")))
-                    .child(choices)
-                    .when(current != accent(), |p| {
+                    .when(follow || self.dpi_color().is_some(), |p| {
+                        p.child(
+                            row()
+                                .child(t!(
+                                    "Использовать цвет текущего уровня DPI",
+                                    "Use the current DPI level color"
+                                ))
+                                .child(space())
+                                .child(controls::toggle(
+                                    cx,
+                                    "dpi-accent",
+                                    follow,
+                                    Action::DpiAccent,
+                                )),
+                        )
+                    })
+                    .when(follow && self.dpi_color().is_none(), |p| {
+                        p.child(note(t!(
+                            "Цвет DPI недоступен. Используется выбранный вручную цвет.",
+                            "DPI color unavailable. Using your custom color."
+                        )))
+                    })
+                    .when(!follow, |p| p.child(choices))
+                    .when(!follow && current != settings::accent(), |p| {
                         p.child(note(t!(
                             "Для контраста интерфейс использует более светлый оттенок.",
                             "The interface uses a lighter shade for contrast."
@@ -501,6 +678,9 @@ impl Hub {
                             )))
                         }),
                 );
+                if quick {
+                    body = body.children(self.quick_preferences(cx));
+                }
             }
             body =
                 body.child(
@@ -529,7 +709,7 @@ impl Hub {
                             p.child(note(t!(
                         "Уведомления о заряде не будут приходить, пока VGN Tools закрыта.",
                         "You won’t get battery alerts while VGN Tools is closed."
-                    )).text_color(rgb(RED)))
+                    )).text_color(rgb(theme().red)))
                         }),
                 );
         }

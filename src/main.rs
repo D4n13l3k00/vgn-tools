@@ -12,10 +12,7 @@ use crate::{
     core::device,
     desktop::{instance, tray, update},
 };
-use gpui::{
-    App, Bounds, Entity, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px,
-    size,
-};
+use gpui::{App, Entity, QuitMode, TitlebarOptions, WindowOptions, prelude::*};
 use ui::Hub;
 
 static ICON: std::sync::LazyLock<image::RgbaImage> = std::sync::LazyLock::new(|| {
@@ -44,20 +41,15 @@ fn show(cx: &mut App, hub: Entity<Hub>) {
         return;
     }
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1160.), px(800.)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(910.), px(695.))),
         titlebar: Some(TitlebarOptions {
             title: Some("VGN Tools".into()),
             ..Default::default()
         }),
         app_id: Some("vgn-tools".into()),
-        ..Default::default()
+        ..hub.read(cx).window_options(cx)
     };
     let task = cx.open_window(options, move |window, cx| {
+        hub.update(cx, |hub, cx| hub.attach_window(window, cx));
         hub.read(cx).focus.clone().focus(window, cx);
         window.on_next_frame(|_, _| update::window_ready());
         if !hub.read(cx).has_tray() {

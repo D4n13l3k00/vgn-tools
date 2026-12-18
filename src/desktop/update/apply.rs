@@ -1,4 +1,4 @@
-use super::{Channel, Update, channel, restart};
+use super::{Channel, Stage, Transfer, Update, channel, restart};
 use anyhow::{Context, Result, ensure};
 use std::{
     env,
@@ -11,7 +11,7 @@ pub enum Outcome {
     Saved(PathBuf),
 }
 
-pub fn save_as(update: &Update, path: PathBuf) -> Result<Outcome> {
+pub fn save_as(update: &Update, path: PathBuf, transfer: &Transfer) -> Result<Outcome> {
     ensure!(
         !path.try_exists()?,
         t!(
@@ -19,16 +19,18 @@ pub fn save_as(update: &Update, path: PathBuf) -> Result<Outcome> {
             "Choose a different name: the file already exists"
         )
     );
-    let file = update.download(path.parent().context(t!(
+    let dir = path.parent().context(t!(
         "Выберите папку для сохранения",
         "Choose a folder for the download"
-    ))?)?;
+    ))?;
+    let file = update.download(dir, transfer)?;
+    transfer.stage(Stage::Saving);
     file.persist_noclobber(&path)
         .context(t!("Не удалось сохранить файл", "Could not save the file"))?;
     Ok(Outcome::Saved(path))
 }
 
-pub fn install(update: &Update) -> Result<Outcome> {
+pub fn install(update: &Update, transfer: &Transfer) -> Result<Outcome> {
     let app = env::current_exe()?;
     let dir = app.parent().context(t!(
         "Не найден каталог приложения",
@@ -42,16 +44,17 @@ pub fn install(update: &Update) -> Result<Outcome> {
                 "Нет доступа к папке приложения. Сохраните обновление в другую папку",
                 "Cannot access the application folder. Save the update to a different folder"
             ))?;
-        let download = update.download(stage.path())?;
+        let download = update.download(stage.path(), transfer)?;
+        transfer.stage(Stage::Restarting);
         restart::portable(&app, stage, download)?;
     } else {
-        package(&app, update)?;
+        package(&app, update, transfer)?;
     }
     Ok(Outcome::Restart)
 }
 
 #[cfg(windows)]
-fn package(app: &Path, update: &Update) -> Result<()> {
+fn package(app: &Path, update: &Update, transfer: &Transfer) -> Result<()> {
     // Inno waits for this process and starts the installed copy. Keep the verified
     // installer in a per-user cache, not next to an executable on a removable disk.
     let cache = directories::ProjectDirs::from("", "", "vgn-tools")
@@ -60,7 +63,9 @@ fn package(app: &Path, update: &Update) -> Result<()> {
         .join("updates");
     std::fs::create_dir_all(&cache)?;
     let installer = cache.join("setup.exe");
-    update.download(&cache)?.persist(&installer)?;
+    let download = update.download(&cache, transfer)?;
+    transfer.stage(Stage::Installing);
+    download.persist(&installer)?;
     let mut target = std::ffi::OsString::from("/DIR=");
     target.push(app.parent().unwrap());
     Command::new(installer)
@@ -82,7 +87,7 @@ fn package(app: &Path, update: &Update) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn package(app: &Path, update: &Update) -> Result<()> {
+fn package(app: &Path, update: &Update, transfer: &Transfer) -> Result<()> {
     let (manager, args) = match channel() {
         Channel::Deb => ("/usr/bin/apt-get", &["-y", "install"][..]),
         Channel::Rpm if Path::new("/usr/bin/dnf").is_file() => {
@@ -100,7 +105,9 @@ fn package(app: &Path, update: &Update) -> Result<()> {
     );
     let stage = tempfile::tempdir()?;
     let package = stage.path().join(&update.name);
-    update.download(stage.path())?.persist(&package)?;
+    let download = update.download(stage.path(), transfer)?;
+    transfer.stage(Stage::Installing);
+    download.persist(&package)?;
     let result = Command::new("/usr/bin/pkexec")
         .arg(manager)
         .args(args)
@@ -117,9 +124,14 @@ fn package(app: &Path, update: &Update) -> Result<()> {
             "The package manager did not install the update"
         )
     );
+    transfer.stage(Stage::Restarting);
     Command::new(app)
         .arg("--after-upgrade")
         .arg(std::process::id().to_string())
-        .spawn()?;
+        .spawn()
+        .context(t!(
+            "Обновление установлено, но не удалось перезапустить VGN Tools",
+            "The update was installed, but could not restart VGN Tools"
+        ))?;
     Ok(())
 }

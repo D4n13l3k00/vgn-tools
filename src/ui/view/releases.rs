@@ -1,6 +1,7 @@
 mod markdown;
 use super::*;
-use crate::desktop::update::{Channel, REPO, VERSION, channel};
+use crate::desktop::update::{Channel, REPO, Stage, VERSION, channel};
+use crate::ui::updates::{ActiveUpdate, UpdateNotice};
 
 pub(super) fn badge(state: &Updates, cx: &Context<Hub>) -> Div {
     let version = format!("v{VERSION}");
@@ -8,10 +9,21 @@ pub(super) fn badge(state: &Updates, cx: &Context<Hub>) -> Div {
         return note(version);
     }
     let caption = match state {
-        Updates::Available(u) | Updates::InstallFailed(u, _) => {
-            tf!("Доступна v{}", "v{} available", u.version)
+        Updates::Available(available) => {
+            tf!("Доступна v{}", "v{} available", available.update.version)
         }
-        Updates::Installing => t!("Установка…", "Installing…").into(),
+        Updates::Installing(active) => {
+            let progress = active.control.progress();
+            if progress.stage == Stage::Downloading {
+                tf!(
+                    "Загрузка {}%",
+                    "Downloading {}%",
+                    progress.received * 100 / active.total
+                )
+            } else {
+                t!("Обновление…", "Updating…").into()
+            }
+        }
         _ => version,
     };
     row().child(
@@ -39,7 +51,8 @@ pub(super) fn dialog(state: &Updates, cx: &Context<Hub>) -> Div {
         ))
         .child(space());
     match state {
-        Updates::Available(update) | Updates::InstallFailed(update, _) => {
+        Updates::Available(available) => {
+            let update = &available.update;
             let format = match channel() {
                 Channel::Portable => t!("Портативная версия", "Portable"),
                 #[cfg(windows)]
@@ -62,8 +75,14 @@ pub(super) fn dialog(state: &Updates, cx: &Context<Hub>) -> Div {
                     update.version,
                     update.size as f64 / 1048576.
                 )));
-            if let Updates::InstallFailed(_, message) = state {
-                card = card.child(note(message.clone()).text_color(rgb(RED)));
+            match &available.notice {
+                Some(UpdateNotice::Canceled) => {
+                    card = card.child(note(t!("Загрузка отменена.", "Download canceled.")));
+                }
+                Some(UpdateNotice::Failed { message, .. }) => {
+                    card = card.child(note(message.clone()).text_color(rgb(theme().red)));
+                }
+                None => {}
             }
             if cfg!(unix) && channel() != Channel::Portable {
                 card = card.child(note(t!(
@@ -71,26 +90,62 @@ pub(super) fn dialog(state: &Updates, cx: &Context<Hub>) -> Div {
                     "The package manager will ask for administrator permissions."
                 )));
             }
-            actions = actions.child(button(
-                cx,
-                "save-update",
-                t!("Сохранить как…", "Save as…"),
-                false,
-                Action::SaveUpdate,
-            ));
-            actions = actions.child(button(
-                cx,
-                "install-update",
-                t!("Обновить и перезапустить", "Update and restart"),
-                true,
-                Action::InstallUpdate,
-            ));
+            if available.choosing_path {
+                card = card.child(note(t!(
+                    "Выберите, куда сохранить обновление…",
+                    "Choose where to save the update…"
+                )));
+            } else {
+                let retry_save = matches!(
+                    &available.notice,
+                    Some(UpdateNotice::Failed { saving: true, .. })
+                );
+                let retry_install = matches!(
+                    &available.notice,
+                    Some(UpdateNotice::Failed { saving: false, .. })
+                );
+                actions = actions
+                    .child(button(
+                        cx,
+                        "save-update",
+                        if retry_save {
+                            t!("Повторить сохранение…", "Retry saving…")
+                        } else {
+                            t!("Сохранить как…", "Save as…")
+                        },
+                        false,
+                        Action::SaveUpdate,
+                    ))
+                    .child(button(
+                        cx,
+                        "install-update",
+                        if retry_install {
+                            t!("Повторить обновление", "Retry update")
+                        } else {
+                            t!("Обновить и перезапустить", "Update and restart")
+                        },
+                        true,
+                        Action::InstallUpdate,
+                    ));
+            }
         }
-        Updates::Installing => {
-            card = card.child(t!(
-                "Загрузка и проверка обновления…",
-                "Downloading and verifying the update…"
-            ))
+        Updates::Installing(active) => {
+            let progress = active.control.progress();
+            card = card.child(update_progress(
+                active,
+                progress.stage,
+                progress.received,
+                cx,
+            ));
+            if progress.stage == Stage::Downloading {
+                actions = actions.child(button(
+                    cx,
+                    "cancel-update",
+                    t!("Отменить загрузку", "Cancel download"),
+                    false,
+                    Action::CancelUpdate,
+                ));
+            }
         }
         Updates::Saved(path) => {
             card = card
@@ -109,7 +164,7 @@ pub(super) fn dialog(state: &Updates, cx: &Context<Hub>) -> Div {
         }
         Updates::Idle | Updates::Current | Updates::Failed(_) => {
             if let Updates::Failed(message) = state {
-                card = card.child(note(message.clone()).text_color(rgb(RED)));
+                card = card.child(note(message.clone()).text_color(rgb(theme().red)));
             } else if matches!(state, Updates::Current) {
                 card = card.child(t!(
                     "У вас последняя версия.",
@@ -125,8 +180,8 @@ pub(super) fn dialog(state: &Updates, cx: &Context<Hub>) -> Div {
             ));
         }
     }
-    let available = matches!(state, Updates::Available(_) | Updates::InstallFailed(_, _));
-    if !matches!(state, Updates::Installing) {
+    let available = matches!(state, Updates::Available(_));
+    if !matches!(state, Updates::Installing(_)) {
         actions = actions.child(button(
             cx,
             "close-update",
@@ -144,4 +199,72 @@ pub(super) fn dialog(state: &Updates, cx: &Context<Hub>) -> Div {
         card.child(actions),
         if available { 610. } else { 420. },
     )
+}
+
+fn update_progress(active: &ActiveUpdate, stage: Stage, received: u64, cx: &Context<Hub>) -> Div {
+    let total = active.total;
+    let caption = match stage {
+        Stage::Downloading => t!("Загрузка обновления…", "Downloading update…"),
+        Stage::Canceling => t!("Отмена загрузки…", "Canceling download…"),
+        Stage::Verifying => t!("Проверка обновления…", "Verifying update…"),
+        Stage::Saving => t!("Сохранение файла…", "Saving file…"),
+        Stage::Installing => t!("Установка обновления…", "Installing update…"),
+        Stage::Restarting => t!("Подготовка к перезапуску…", "Preparing to restart…"),
+    };
+    let caption = div()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .child(caption);
+    let caption = if cx.reduce_motion() {
+        caption.into_any_element()
+    } else {
+        caption
+            .with_animation(
+                ("update-stage", stage as usize),
+                transition(160),
+                |label, t| label.opacity(0.65 + 0.35 * t),
+            )
+            .into_any_element()
+    };
+    let percent = received * 100 / total;
+    let downloaded = received as f64 / 1_048_576.;
+    let size = total as f64 / 1_048_576.;
+    let seconds = active.started.elapsed().as_secs_f64();
+    column()
+        .gap_2()
+        .child(
+            row().child(caption).child(space()).child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{percent}%")),
+            ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(8.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(rgb(theme().button))
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(received as f32 / total as f32))
+                        .rounded_full()
+                        .bg(rgb(accent())),
+                ),
+        )
+        .child(
+            row()
+                .child(note(tf!(
+                    "{downloaded:.1} из {size:.1} МБ",
+                    "{downloaded:.1} of {size:.1} MiB"
+                )))
+                .child(space())
+                .when(
+                    stage == Stage::Downloading && seconds >= 0.5 && received != 0,
+                    |row| row.child(note(tf!("{:.2} МБ/с", "{:.2} MiB/s", downloaded / seconds))),
+                ),
+        )
 }

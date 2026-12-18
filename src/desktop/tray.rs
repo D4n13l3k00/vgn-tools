@@ -12,12 +12,20 @@ pub enum Event {
     Quit,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct TrayImage {
+    accent: u32,
+    digits: Option<(u8, bool, bool)>,
+}
+
 pub struct Tray {
     icon: TrayIcon,
     status: MenuItem,
     show: MenuItem,
     refresh: MenuItem,
     quit: MenuItem,
+    image: std::cell::Cell<TrayImage>,
+    tooltip: std::cell::RefCell<String>,
 }
 
 impl Tray {
@@ -48,13 +56,27 @@ impl Tray {
             ),
             None => name.to_owned(),
         };
-        self.status.set_text(&label);
-        self.icon.set_tooltip(Some(label))?;
-        let image = match level.filter(|_| prefs.percentage) {
-            Some(n) => Icon::from_rgba(digits(n, charging, prefs.low(n), accent), 32, 32)?,
-            None => logo(accent)?,
+        if *self.tooltip.borrow() != label {
+            self.status.set_text(&label);
+            self.icon.set_tooltip(Some(&label))?;
+            self.tooltip.replace(label);
+        }
+        let next = TrayImage {
+            accent,
+            digits: level
+                .filter(|_| prefs.percentage)
+                .map(|n| (n, charging, prefs.low(n))),
         };
-        self.icon.set_icon(Some(image))?;
+        if self.image.get() != next {
+            let image = match next.digits {
+                Some((n, charging, low)) => {
+                    Icon::from_rgba(digits(n, charging, low, accent), 32, 32)?
+                }
+                None => logo(accent)?,
+            };
+            self.icon.set_icon(Some(image))?;
+            self.image.set(next);
+        }
         Ok(())
     }
 }
@@ -166,6 +188,11 @@ pub fn install(tx: Sender<Event>, accent: u32) -> Result<Tray> {
         show,
         refresh,
         quit,
+        image: std::cell::Cell::new(TrayImage {
+            accent,
+            digits: None,
+        }),
+        tooltip: std::cell::RefCell::new("VGN Tools".into()),
     };
     tray.localize();
     Ok(tray)

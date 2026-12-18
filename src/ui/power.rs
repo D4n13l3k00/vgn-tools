@@ -1,18 +1,24 @@
+use super::history::{History, MAX_GAP};
 use super::*;
-use crate::core::watch::{Update, Watch};
-use crate::desktop::battery::{self, Monitor, Preferences};
-use std::time::Duration;
+use crate::core::watch::{Command, Update, Watch};
+use crate::desktop::battery::{self, FullMonitor, Monitor, Preferences};
+use std::time::{Duration, Instant};
 
 pub(super) struct Power {
     pub prefs: Preferences,
     pub input: u8,
+    pub history: History,
+    pub history_days: u8,
+    full_monitor: FullMonitor,
+    full_alert: bool,
     monitor: Monitor,
     gauge: Option<crate::core::charge::Gauge>,
+    gauge_at: Option<Instant>,
     pub shown: Option<u8>,
     pub has_battery: bool,
     target: Option<Device>,
     pub watch: Option<gpui::Task<()>>,
-    tracking: Option<(std::sync::mpsc::Sender<bool>, bool)>,
+    tracking: Option<(std::sync::mpsc::Sender<Command>, bool)>,
     pub warning: Option<String>,
 }
 
@@ -32,8 +38,13 @@ impl Power {
             prefs,
             warning,
             input: 15,
+            history: History::load(),
+            history_days: 1,
+            full_monitor: FullMonitor::default(),
+            full_alert: false,
             monitor: Monitor::default(),
             gauge: None,
+            gauge_at: None,
             shown: None,
             has_battery: false,
             target: None,
@@ -45,15 +56,22 @@ impl Power {
     pub fn stop(&mut self) {
         self.tracking = None;
         self.watch = None;
+        self.history.disconnect();
     }
 
     pub fn track_dpi(&mut self, visible: bool) {
         if let Some((sender, enabled)) = &mut self.tracking
             && visible != *enabled
         {
-            let _ = sender.send(visible);
+            let _ = sender.send(Command::TrackDpi(visible));
             *enabled = visible;
         }
+    }
+}
+
+impl Drop for Power {
+    fn drop(&mut self) {
+        let _ = self.history.flush();
     }
 }
 
@@ -75,6 +93,7 @@ impl Hub {
                     device.clone(),
                     self.io.clone(),
                     initial.unwrap_or((None, false)),
+                    self.power.prefs.recalculate,
                 ) {
                     Ok(watch) => {
                         self.power.tracking = Some((watch.tracking, false));
@@ -99,6 +118,9 @@ impl Hub {
                                 .is_some_and(|s| select_hardware_level(s, level))
                             {
                                 hub.split_axes = false;
+                                if hub.settings.dpi_accent {
+                                    hub.show_power(cx);
+                                }
                                 hub.show_osd(Key::ActiveDpi, false, cx);
                                 if hub.gradient.is_none()
                                     && hub.edit.as_ref().is_some_and(|e| {
@@ -122,12 +144,18 @@ impl Hub {
                                 hub.report_power(hub.power.shown, charging, cx);
                             } else if let Some(state) = &mut hub.state {
                                 let old = (hub.power.shown, state.charging);
+                                let old_mv = state.millivolts;
+                                let mv = mv.or_else(|| old_mv.filter(|_| level.is_some()));
                                 state.millivolts = mv;
                                 state.battery = level;
                                 state.charging = charging;
-                                hub.sample_power(level, charging, mv);
-                                if old != (hub.power.shown, charging) {
+                                let history_changed = hub.sample_power(level, charging, mv);
+                                if old != (hub.power.shown, charging) || hub.power.full_alert {
                                     hub.show_power(cx);
+                                    cx.notify();
+                                } else if hub.page == Page::Battery
+                                    && (history_changed || old_mv != mv)
+                                {
                                     cx.notify();
                                 }
                             }
@@ -174,32 +202,60 @@ impl Hub {
         }));
     }
 
-    pub(super) fn sample_power(&mut self, level: Option<u8>, charging: bool, mv: Option<u16>) {
+    fn sample_power(&mut self, level: Option<u8>, charging: bool, mv: Option<u16>) -> bool {
         let device = self.devices.get(self.selected);
         if self.power.target.as_ref() != device {
             self.power.monitor = Monitor::default();
+            self.power.full_monitor = FullMonitor::default();
+            self.power.full_alert = false;
             self.power.target = device.cloned();
-            self.power.has_battery = false;
+            self.power.history.select(device.map(Device::history_key));
+            self.power.has_battery = self.power.history.has_data();
             self.power.gauge = None;
+            self.power.gauge_at = None;
         }
+        let level = level.filter(|&level| level <= 100);
+        let now = Instant::now();
         self.power.has_battery |= level.is_some();
-        if level.is_none() || !self.power.prefs.recalculate {
-            self.power.gauge = None;
+        let observation = self.power.history.observe(level, charging, now);
+        if !observation.continuous {
+            self.power.full_monitor.disconnect();
         }
-        self.power.shown = match (level, device) {
+        self.power.full_alert |=
+            self.power
+                .full_monitor
+                .observe(level, charging, self.power.prefs.full_alert);
+        self.update_meter(level, charging, mv, now);
+        observation.changed | self.power.history.save_if_due(now)
+    }
+
+    fn update_meter(&mut self, level: Option<u8>, charging: bool, mv: Option<u16>, now: Instant) {
+        self.power.shown = match (level, self.devices.get(self.selected)) {
             (Some(raw), Some(d))
                 if self.power.prefs.recalculate
                     && matches!(d.product.family, "vgn-f1-pm" | "vgn-y2") =>
             {
+                if self
+                    .power
+                    .gauge_at
+                    .replace(now)
+                    .is_some_and(|last| now.duration_since(last) > MAX_GAP)
+                {
+                    self.power.gauge = None;
+                }
                 Some(crate::core::charge::Gauge::sample(
                     &mut self.power.gauge,
                     raw,
                     mv,
                     charging,
-                    std::time::Instant::now(),
+                    now,
                 ))
             }
-            _ => level,
+            _ => {
+                self.power.gauge = None;
+                self.power.gauge_at = None;
+                level
+            }
         };
     }
 
@@ -213,6 +269,7 @@ impl Hub {
     }
 
     pub(super) fn show_power(&mut self, cx: &mut Context<Self>) {
+        self.sync_accent(cx);
         self.ensure_page();
         let level = self.power.shown;
         let charging = self.state.as_ref().is_some_and(|s| s.charging);
@@ -250,15 +307,24 @@ impl Hub {
         {
             Self::send_alert(Some((model.to_owned(), n)), cx);
         }
+        if std::mem::take(&mut self.power.full_alert) {
+            let model = model.to_owned();
+            Self::send_notification(cx, move || battery::notify_full(&model));
+        }
     }
 
     pub(super) fn send_alert(alert: Option<(String, u8)>, cx: &mut Context<Self>) {
-        let task = cx.background_executor().spawn(async move {
-            match alert {
-                Some((model, level)) => battery::notify(&model, level),
-                None => battery::notify_test(),
-            }
+        Self::send_notification(cx, move || match alert {
+            Some((model, level)) => battery::notify(&model, level),
+            None => battery::notify_test(),
         });
+    }
+
+    fn send_notification(
+        cx: &mut Context<Self>,
+        send: impl FnOnce() -> Result<()> + Send + 'static,
+    ) {
+        let task = cx.background_executor().spawn(async move { send() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |hub, cx| {
@@ -270,11 +336,16 @@ impl Hub {
     }
 
     pub(super) fn configure_power(&mut self, action: Action, cx: &mut Context<Self>) -> Result<()> {
+        if let Action::HistoryDays(days) = action {
+            self.power.history_days = days;
+            return Ok(());
+        }
         let mut prefs = self.power.prefs.clone();
         match action {
             Action::Percentage => prefs.percentage = !prefs.percentage,
             Action::Recalculate => prefs.recalculate = !prefs.recalculate,
             Action::Alerts => prefs.notifications = !prefs.notifications,
+            Action::FullAlert => prefs.full_alert = !prefs.full_alert,
             Action::AddThreshold => ensure!(
                 prefs.thresholds.insert(self.power.input),
                 t!("Такой порог уже есть", "That threshold already exists")
@@ -289,7 +360,16 @@ impl Hub {
         self.power.prefs = prefs;
         if changed {
             self.power.monitor = Monitor::default();
-            self.refresh_sample();
+            if let Some((sender, _)) = &self.power.tracking {
+                let _ = sender.send(Command::Recalculate(self.power.prefs.recalculate));
+            }
+            let state = self.state.as_ref();
+            self.update_meter(
+                state.and_then(|s| s.battery),
+                state.is_some_and(|s| s.charging),
+                state.and_then(|s| s.millivolts),
+                Instant::now(),
+            );
         }
         self.power.warning = None;
         self.show_power(cx);

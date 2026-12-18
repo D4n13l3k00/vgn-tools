@@ -1,11 +1,86 @@
+use super::super::history::ChartPoint;
 use super::*;
 use gpui::{Interpolate, Rgba, img, relative};
 
 fn mouse(skin: &art::Skin, width: f32) -> impl IntoElement {
-    img(skin.top.clone())
+    img(skin.top)
         .w(px(width))
         .h(px(width / 0.62))
         .flex_shrink_0()
+}
+
+fn history_plot(points: Vec<ChartPoint>) -> impl IntoElement {
+    let accent = rgb(accent());
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let left = bounds.origin.x + px(3.);
+            let top = bounds.origin.y + px(3.);
+            let width = (bounds.size.width - px(6.)).max(px(0.));
+            let height = bounds.size.height - px(6.);
+            for y in [0., 0.5, 1.] {
+                window.paint_quad(gpui::fill(
+                    gpui::Bounds::new(
+                        gpui::point(left, top + height * y),
+                        gpui::size(width, px(1.)),
+                    ),
+                    rgb(theme().button),
+                ));
+            }
+            let mut line = gpui::PathBuilder::stroke(px(2.));
+            let mut has_line = false;
+            for (index, p) in points.iter().enumerate() {
+                let center = gpui::point(
+                    left + width * p.x,
+                    top + height * (1. - f32::from(p.level) / 100.),
+                );
+                if p.joined {
+                    line.line_to(center);
+                    has_line = true;
+                } else {
+                    line.move_to(center);
+                    if !points.get(index + 1).is_some_and(|next| next.joined) {
+                        window.paint_quad(gpui::fill(
+                            gpui::Bounds::new(
+                                center - gpui::point(px(2.), px(2.)),
+                                gpui::size(px(4.), px(4.)),
+                            ),
+                            accent,
+                        ));
+                    }
+                }
+            }
+            if has_line && let Ok(path) = line.build() {
+                window.paint_path(path, accent);
+            }
+        },
+    )
+    .w_full()
+    .h(px(128.))
+}
+
+fn duration_label(minutes: u64) -> String {
+    let hours = minutes / 60;
+    let mins = minutes % 60;
+    let days = hours / 24;
+    if days > 0 {
+        let hours = hours % 24;
+        tf!("{days} дн. {hours} ч", "{days}d {hours}h")
+    } else if hours > 0 && mins > 0 {
+        tf!("{hours} ч {mins} мин", "{hours}h {mins}m")
+    } else if hours > 0 {
+        tf!("{hours} ч", "{hours}h")
+    } else {
+        tf!("{mins} мин", "{mins}m")
+    }
+}
+
+fn history_stat(label: &'static str, value: impl Into<SharedString>) -> Div {
+    row()
+        .flex_wrap()
+        .justify_between()
+        .child(label)
+        .child(note(value))
 }
 
 impl Hub {
@@ -32,12 +107,12 @@ impl Hub {
             .gap_10()
             .py(px(GUTTER))
             .child(mouse(selected, 155.))
-            .child(img(selected.base.clone()).w(px(155.)).h(px(250.)));
+            .child(img(selected.base).w(px(155.)).h(px(250.)));
         let mut gallery = column().child(
             div()
                 .id("finish-preview")
                 .rounded_lg()
-                .bg(rgb(0x282828))
+                .bg(rgb(theme().hover))
                 .child(
                     preview.with_animation(selected.name, transition(180), |art, t| {
                         art.opacity(0.65 + 0.35 * t)
@@ -60,7 +135,7 @@ impl Hub {
                             controls::selection_spring(skin.name == selected.name),
                             |swatch, t| {
                                 swatch.border_color(Rgba::interpolate(
-                                    rgb(BUTTON),
+                                    rgb(theme().button),
                                     rgb(accent()),
                                     t.clamp(0., 1.),
                                 ))
@@ -81,9 +156,9 @@ impl Hub {
             return note(t!("Нет связи", "Offline"));
         };
         let color = if s.charging {
-            0x6beaff
+            theme().charging
         } else if self.power.prefs.low(n) {
-            RED
+            theme().red
         } else {
             accent()
         };
@@ -103,7 +178,8 @@ impl Hub {
                     |fill, t| fill.w(relative(t.clamp(0., 1.))),
                 ),
             );
-        let meter = if s.charging && n < 100 {
+        let meter = if s.charging && n < 100 && self.geometry.foreground && self.settings.animations
+        {
             meter
                 .with_animation(
                     id,
@@ -146,7 +222,7 @@ impl Hub {
                         .items_center()
                         .justify_center()
                         .rounded_md()
-                        .bg(rgb(BUTTON))
+                        .bg(rgb(theme().button))
                         .child(mouse(skin, 32.)),
                 )
             })
@@ -177,6 +253,122 @@ impl Hub {
             )
     }
 
+    fn battery_history(&self, cx: &Context<Self>) -> Div {
+        let days = self.power.history_days;
+        let ranges = [
+            (
+                1,
+                "charge-day",
+                t!("Сутки", "Day"),
+                t!("24 ч назад", "24h ago"),
+            ),
+            (
+                7,
+                "charge-week",
+                t!("Неделя", "Week"),
+                t!("7 дн. назад", "7d ago"),
+            ),
+            (
+                30,
+                "charge-month",
+                t!("Месяц", "Month"),
+                t!("30 дн. назад", "30d ago"),
+            ),
+        ];
+        let start = ranges.iter().find(|r| r.0 == days).map_or("", |r| r.3);
+        let picker = row()
+            .flex_wrap()
+            .children(ranges.map(|(range, id, label, _)| {
+                button(cx, id, label, days == range, Action::HistoryDays(range))
+            }));
+        let chart = self.power.history.chart(days);
+        let insufficient = t!("Недостаточно данных", "Not enough data");
+        let rate = chart.drain_per_hour.map_or_else(
+            || insufficient.into(),
+            |rate| {
+                let decimals = if rate < 0.1 { 2 } else { 1 };
+                tf!("{rate:.decimals$}% в час", "{rate:.decimals$}% per hour")
+            },
+        );
+        let projection = match self
+            .state
+            .as_ref()
+            .and_then(|s| Some((s.battery?, s.charging)))
+        {
+            Some((_, true)) => t!("После отключения зарядки", "After unplugging").into(),
+            Some((level, false)) => chart.drain_per_hour.map_or_else(
+                || insufficient.into(),
+                |rate| {
+                    let minutes = f64::from(level) / rate * 60.;
+                    if level > 0 && minutes < 15. {
+                        t!("Меньше 15 мин", "Under 15 min").into()
+                    } else {
+                        let time = duration_label((minutes / 15.).round() as u64 * 15);
+                        tf!("≈ {time}", "≈ {time}")
+                    }
+                },
+            ),
+            _ => t!("Нет связи", "Offline").into(),
+        };
+        let last = match chart.last_charge_age {
+            Some(age) if age < 60 => t!("Только что", "Just now").into(),
+            Some(age) => {
+                let time = duration_label(age / 60);
+                tf!("{time} назад", "{time} ago")
+            }
+            None => t!("Нет данных", "No data").into(),
+        };
+        let plot = if chart.points.is_empty() {
+            note(t!(
+                "За этот период нет записей о заряде.",
+                "No battery readings in this period."
+            ))
+            .py_4()
+        } else {
+            row()
+                .items_start()
+                .child(
+                    column()
+                        .gap_0()
+                        .h(px(128.))
+                        .justify_between()
+                        .child(note("100%"))
+                        .child(note("50%"))
+                        .child(note("0%")),
+                )
+                .child(
+                    column()
+                        .gap_1()
+                        .flex_1()
+                        .min_w_0()
+                        .child(history_plot(chart.points))
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(note(start))
+                                .child(note(t!("Сейчас", "Now"))),
+                        ),
+                )
+        };
+        panel()
+            .child(title(t!("История заряда", "Battery history")))
+            .child(picker)
+            .child(plot)
+            .child(history_stat(
+                t!("Расход за активный час", "Drain per active hour"),
+                rate,
+            ))
+            .child(history_stat(
+                t!("Осталось активной работы", "Estimated active time left"),
+                projection,
+            ))
+            .child(history_stat(t!("Последняя зарядка", "Last charge"), last))
+            .child(note(t!(
+                "По показаниям мыши. Сон и зарядка не считаются активной работой.",
+                "Based on the mouse’s own readings. Sleep and charging don’t count as active time."
+            )))
+    }
+
     pub(super) fn power_page(&self, cx: &Context<Self>) -> Div {
         let prefs = &self.power.prefs;
         let switch = |id: &'static str, caption: &'static str, checked: bool, action| {
@@ -199,6 +391,10 @@ impl Hub {
             .child(
                 panel()
                     .child(row().child(title(t!("Заряд мыши", "Mouse battery"))).child(space()).child(self.charge("power-charge")))
+                    .when_some(
+                        self.state.as_ref().and_then(|s| s.millivolts),
+                        |p, mv| p.child(note(tf!("Напряжение: {mv} мВ", "Battery voltage: {mv} mV"))),
+                    )
                     .when(self.tray.is_ok(), |p| {
                         p.child(switch("percent", t!("Процент заряда на значке в трее", "Show battery percentage on tray icon"), prefs.percentage, Action::Percentage))
                     })
@@ -208,11 +404,13 @@ impl Hub {
                             .child(note(t!("Учитывать напряжение и сглаживать скачки. Выключите, чтобы видеть процент от мыши.","Use voltage when available and smooth sudden changes. Turn off to show the mouse’s own reading."))))
                     })
                     .child(column().gap_1().child(switch("alerts", t!("Уведомления о низком заряде", "Low battery alerts"), prefs.notifications, Action::Alerts))
+                    .child(switch("full-alert", t!("Уведомление о полной зарядке", "Full charge alert"), prefs.full_alert, Action::FullAlert))
                     .child(note(t!(
                         "Заряд обновляется и в трее. Если мышь спит, процент появится, когда она проснётся.",
                         "Battery monitoring continues in the tray. If the mouse is asleep, the percentage returns when it wakes."
                     )))),
             )
+            .child(self.battery_history(cx))
             .child(
                 panel().child(column().gap_1().child(title(t!("Когда предупредить", "Alert thresholds")))
                     .child(note(if prefs.thresholds.is_empty() {
@@ -234,7 +432,10 @@ impl Hub {
             )
             .child(row().child(button(cx, "test", t!("Проверить уведомления", "Test alerts"), false, Action::TestAlert)));
         if let Some(message) = &self.power.warning {
-            body = body.child(note(message.clone()).text_color(rgb(RED)));
+            body = body.child(note(message.clone()).text_color(rgb(theme().red)));
+        }
+        if let Some(message) = &self.power.history.warning {
+            body = body.child(note(message.clone()).text_color(rgb(theme().red)));
         }
         body
     }
@@ -250,8 +451,8 @@ impl Hub {
                 .rounded_lg()
                 .bg(gpui::linear_gradient(
                     105.,
-                    gpui::linear_color_stop(rgb(mix(PANEL, accent(), 9)), 0.),
-                    gpui::linear_color_stop(rgb(PANEL), 0.8),
+                    gpui::linear_color_stop(rgb(mix(theme().panel, accent(), 9)), 0.),
+                    gpui::linear_color_stop(rgb(theme().panel), 0.8),
                 ))
                 .justify_center()
                 .gap_10()
@@ -282,14 +483,14 @@ impl Hub {
                                             .left(px((125. - width) * 0.5))
                                             .top(px(-5. * t))
                                             .child(
-                                                img(skin.top.clone())
+                                                img(skin.top)
                                                     .absolute()
                                                     .w(px(width))
                                                     .h(px(185. + 9. * t))
                                                     .opacity(1. - t),
                                             )
                                             .child(
-                                                img(skin.base.clone())
+                                                img(skin.base)
                                                     .absolute()
                                                     .w(px(width))
                                                     .h(px(185. + 9. * t))
@@ -362,15 +563,15 @@ impl Hub {
                 .h(px(52.))
                 .py_1()
                 .border_1()
-                .border_color(rgb(if selected { accent() } else { BUTTON }))
+                .border_color(rgb(if selected { accent() } else { theme().button }))
                 .bg(rgb(if selected {
-                    mix(PANEL, accent(), 11)
+                    mix(theme().panel, accent(), 11)
                 } else {
-                    0x2d2d2d
+                    theme().hover
                 }))
                 .child(
                     div()
-                        .text_color(rgb(if selected { accent() } else { INK }))
+                        .text_color(rgb(if selected { accent() } else { theme().ink }))
                         .child(button_name(i)),
                 )
                 .child(note(keys::describe(binding)).truncate());
@@ -380,7 +581,7 @@ impl Hub {
             };
             let point = 186. + x;
             let edge = if left { 156. } else { 378. };
-            let color = rgb(if selected { accent() } else { MUTED });
+            let color = rgb(if selected { accent() } else { theme().muted });
             diagram = diagram
                 .child(
                     div()

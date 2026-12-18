@@ -10,9 +10,23 @@ use std::ffi::CString;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     path: CString,
+    history_id: u64,
     pub vid: u16,
     pub pid: u16,
     pub product: Product,
+}
+
+// open_path does not use hidapi's snapshot. Reuse an empty context, not a
+// device handle: each request still gets its own fresh input queue.
+#[cfg(windows)]
+static OPEN_CONTEXT: std::sync::OnceLock<HidApi> = std::sync::OnceLock::new();
+
+fn history_id(info: &hidapi::DeviceInfo) -> u64 {
+    use sha2::{Digest, Sha256};
+    let serial = info.serial_number().filter(|s| !s.is_empty());
+    let identity = serial.map_or_else(|| info.path().to_bytes(), str::as_bytes);
+    let hash = Sha256::digest(identity);
+    u64::from_le_bytes(hash[..8].try_into().unwrap())
 }
 
 pub fn enumerate() -> Result<Vec<Device>> {
@@ -28,12 +42,19 @@ pub fn enumerate() -> Result<Vec<Device>> {
         if let Some(product) = identify(vid, pid, info.usage_page(), info.usage()) {
             list.push(Device {
                 path: info.path().to_owned(),
+                history_id: history_id(info),
                 vid,
                 pid,
                 product,
             });
         }
     }
+    #[cfg(windows)]
+    OPEN_CONTEXT.get_or_init(|| {
+        let mut api = api;
+        api.reset_devices().expect("clearing the HID snapshot");
+        api
+    });
     list.sort_by(|a, b| a.path.cmp(&b.path));
     list.dedup_by(|a, b| a.path == b.path);
     Ok(list)
@@ -48,26 +69,53 @@ pub struct Link {
 }
 
 impl Device {
-    pub fn open(&self) -> Result<Link> {
+    pub(crate) fn history_key(&self) -> String {
+        format!("{:04x}-{:04x}-{:016x}", self.vid, self.pid, self.history_id)
+    }
+
+    fn matches(&self, info: &hidapi::DeviceInfo) -> bool {
+        info.path() == self.path.as_c_str()
+            && info.vendor_id() == self.vid
+            && info.product_id() == self.pid
+            && identify(self.vid, self.pid, info.usage_page(), info.usage()) == Some(self.product)
+            && history_id(info) == self.history_id
+    }
+
+    #[cfg(windows)]
+    fn open_hid(&self) -> Result<HidDevice> {
+        let api = OPEN_CONTEXT
+            .get()
+            .expect("devices are discovered before opening");
+        let device = api.open_path(&self.path)?;
+        ensure!(
+            self.matches(&device.get_device_info()?),
+            t!(
+                "Устройство изменилось. Обновите список",
+                "Device changed. Refresh the list"
+            )
+        );
+        Ok(device)
+    }
+
+    // On Linux get_device_info returns only the first usage of a composite
+    // device. Match the complete enumeration before opening its hidraw node.
+    #[cfg(target_os = "linux")]
+    fn open_hid(&self) -> Result<HidDevice> {
         let api = HidApi::new().with_context(|| {
             t!(
                 "Не удалось инициализировать HID",
                 "Could not initialize HID"
             )
         })?;
-        let info = api
-            .device_list()
-            .find(|d| {
-                d.path() == self.path.as_c_str()
-                    && d.vendor_id() == self.vid
-                    && d.product_id() == self.pid
-                    && identify(self.vid, self.pid, d.usage_page(), d.usage()) == Some(self.product)
-            })
-            .context(t!(
-                "Устройство отключено. Обновите список",
-                "The device is disconnected. Refresh the list"
-            ))?;
-        let device = info.open_device(&api).context(t!(
+        let info = api.device_list().find(|d| self.matches(d)).context(t!(
+            "Устройство отключено. Обновите список",
+            "The device is disconnected. Refresh the list"
+        ))?;
+        Ok(info.open_device(&api)?)
+    }
+
+    pub fn open(&self) -> Result<Link> {
+        let device = self.open_hid().context(t!(
             "Не удалось открыть HID. Проверьте права доступа и закройте VGN Hub",
             "Could not open the HID device. Check access permissions and close VGN Hub"
         ))?;

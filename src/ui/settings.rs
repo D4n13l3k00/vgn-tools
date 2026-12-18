@@ -33,14 +33,30 @@ fn readable(color: u32) -> u32 {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Theme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Settings {
     pub accent: u32,
+    pub theme: Theme,
+    pub scale: u8,
+    pub animations: bool,
+    pub dpi_accent: bool,
+    pub remember_window: bool,
+    pub window: Option<geometry::Placement>,
     pub language: crate::i18n::Language,
     pub auto_update: bool,
     pub close_to_tray: bool,
     pub quick_panel: bool,
+    pub quick_favorites: Vec<String>,
     pub osd: osd::Options,
     #[serde(skip)]
     pub startup: bool,
@@ -52,10 +68,17 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             accent: DEFAULT_ACCENT,
+            theme: Theme::Dark,
+            scale: 100,
+            animations: true,
+            dpi_accent: false,
+            remember_window: true,
+            window: None,
             language: Default::default(),
             auto_update: true,
             close_to_tray: true,
             quick_panel: true,
+            quick_favorites: view::quick::default_favorites(),
             osd: Default::default(),
             startup: false,
             warning: None,
@@ -100,7 +123,7 @@ impl Settings {
         Ok(())
     }
 
-    fn update(&mut self, change: impl FnOnce(&mut Self)) -> Result<()> {
+    pub(super) fn update(&mut self, change: impl FnOnce(&mut Self)) -> Result<()> {
         let mut next = self.clone();
         change(&mut next);
         next.save(&storage::directory()?).context(t!(
@@ -108,7 +131,6 @@ impl Settings {
             "Could not save preferences"
         ))?;
         next.warning = None;
-        ACCENT.set(readable(next.accent));
         *self = next;
         Ok(())
     }
@@ -159,6 +181,19 @@ impl Settings {
     }
 }
 
+impl Hub {
+    pub(super) fn dpi_color(&self) -> Option<u32> {
+        let state = self.state.as_ref()?;
+        let index = u8::try_from(state.setting(Key::ActiveDpi)?.value).ok()?;
+        Some(state.setting(Key::Color(index))?.value as u32)
+    }
+
+    pub(super) fn sync_accent(&self, _: &Context<Self>) {
+        let level = self.settings.dpi_accent.then(|| self.dpi_color()).flatten();
+        ACCENT.set(readable(level.unwrap_or(self.settings.accent)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,11 +212,17 @@ mod tests {
                 ..Default::default()
             },
             startup: true,
-            warning: None,
+            theme: Theme::Light,
+            scale: 110,
+            animations: false,
+            dpi_accent: true,
+            ..Settings::default()
         };
         prefs.save(dir.path())?;
         let saved = Settings::read(dir.path())?;
         assert_eq!(saved.accent, 0x003366);
+        assert!(saved.theme == Theme::Light && saved.dpi_accent && !saved.animations);
+        assert_eq!(saved.scale, 110);
         assert!(saved.language == crate::i18n::Language::En);
         assert!(!saved.quick_panel);
         assert!(!saved.auto_update && !saved.startup && !saved.close_to_tray);

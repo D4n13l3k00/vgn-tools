@@ -1,6 +1,8 @@
 mod art;
 mod color;
 mod dpi;
+mod geometry;
+mod history;
 pub(crate) mod icons;
 mod keys;
 mod navigation;
@@ -35,12 +37,21 @@ enum Action {
     ShowUpdates,
     CheckUpdates,
     InstallUpdate,
+    CancelUpdate,
     SaveUpdate,
     ReleasePage,
     CloseUpdates,
     Finish(&'static str),
     Startup,
     SettingsTab(navigation::SettingsTab),
+    Theme(settings::Theme),
+    Scale(u8),
+    Animations,
+    DpiAccent,
+    RememberWindow,
+    Favorite(String),
+    HistoryDays(u8),
+    FullAlert,
     Language(crate::i18n::Language),
     CloseToTray(bool),
     QuickPanel(bool),
@@ -111,6 +122,7 @@ pub struct Hub {
     screens: Vec<crate::desktop::overlay::Screen>,
     power: power::Power,
     settings: Settings,
+    geometry: geometry::Tracker,
     updates: Updates,
     update_dialog: UpdateDialog,
     io: Arc<Mutex<()>>,
@@ -162,8 +174,18 @@ impl Hub {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = Settings::load();
+        cx.set_reduce_motion(!settings.animations);
+        cx.on_app_quit(|hub, _| {
+            hub.store_placement();
+            if let Err(e) = hub.power.history.flush() {
+                eprintln!("{e:#}");
+            }
+            std::future::ready(())
+        })
+        .detach();
         let mut hub = Self {
             settings,
+            geometry: Default::default(),
             focus: cx.focus_handle(),
             tray: crate::desktop::tray::install(tx, settings::accent()),
             quick_open: false,
@@ -222,12 +244,15 @@ impl Hub {
         }
     }
     fn finish_quit(&self, cx: &mut Context<Self>) {
-        if self.exit == Exit::AfterIo && !self.busy && !matches!(self.updates, Updates::Installing)
+        if self.exit == Exit::AfterIo
+            && !self.busy
+            && !matches!(self.updates, Updates::Installing(_))
         {
             cx.quit();
         }
     }
     pub fn window_closed(&mut self, cx: &mut Context<Self>) {
+        self.store_placement();
         self.window_icon = Default::default();
         if matches!(self.update_dialog, UpdateDialog::Closing(_)) {
             self.update_dialog = UpdateDialog::Closed;
@@ -241,6 +266,7 @@ impl Hub {
         self.parts = None;
         if !self.settings.close_to_tray {
             self.exit = Exit::AfterIo;
+            self.cancel_update(cx);
             self.finish_quit(cx);
         } else if self.exit == Exit::Confirm {
             self.exit = Exit::Running;
@@ -464,6 +490,7 @@ impl Hub {
                 CancelQuit => self.exit = Exit::Running,
                 ConfirmQuit => {
                     self.exit = Exit::AfterIo;
+                    self.cancel_update(cx);
                     self.finish_quit(cx);
                 }
                 _ => {}
@@ -475,11 +502,12 @@ impl Hub {
         }
         if self.update_dialog == UpdateDialog::Open {
             match action {
-                CloseUpdates if !matches!(self.updates, Updates::Installing) => {
+                CloseUpdates if !matches!(self.updates, Updates::Installing(_)) => {
                     self.update_dialog.close()
                 }
                 CheckUpdates => self.check_updates(cx),
                 InstallUpdate if !self.busy => self.install_update(None, cx),
+                CancelUpdate => self.cancel_update(cx),
                 SaveUpdate => self.save_update(cx),
                 ReleasePage => {
                     if let Some(repo) = crate::desktop::update::REPO {
@@ -501,6 +529,32 @@ impl Hub {
                 self.scan(cx);
             }
             Startup => self.settings.toggle_startup()?,
+            Theme(theme) => {
+                self.settings.update(|s| s.theme = theme)?;
+                self.sync_theme(cx);
+            }
+            Scale(scale) => self.settings.update(|s| s.scale = scale)?,
+            Animations => {
+                self.settings.update(|s| s.animations = !s.animations)?;
+                cx.set_reduce_motion(!self.settings.animations);
+            }
+            DpiAccent => {
+                self.settings.update(|s| s.dpi_accent = !s.dpi_accent)?;
+                self.show_power(cx);
+            }
+            RememberWindow => self.settings.update(|s| {
+                s.remember_window = !s.remember_window;
+                if !s.remember_window {
+                    s.window = None;
+                }
+            })?,
+            Favorite(key) => self.settings.update(|s| {
+                if let Some(i) = s.quick_favorites.iter().position(|k| k == &key) {
+                    s.quick_favorites.remove(i);
+                } else {
+                    s.quick_favorites.push(key);
+                }
+            })?,
             Language(language) => {
                 self.settings.set_language(language)?;
                 if let Ok(tray) = &self.tray {
@@ -529,13 +583,13 @@ impl Hub {
                     self.check_updates(cx);
                 }
             }
-            CloseUpdates | CheckUpdates | InstallUpdate | SaveUpdate | ReleasePage => {
+            CloseUpdates | CheckUpdates | InstallUpdate | CancelUpdate | SaveUpdate
+            | ReleasePage => {
                 unreachable!()
             }
             Finish(name) => self.finish = Some(name),
-            Percentage | Recalculate | Alerts | AddThreshold | DropThreshold(_) => {
-                self.configure_power(action, cx)?
-            }
+            Percentage | Recalculate | HistoryDays(_) | FullAlert | Alerts | AddThreshold
+            | DropThreshold(_) => self.configure_power(action, cx)?,
             Threshold(delta) => {
                 self.power.input = self.power.input.saturating_add_signed(delta).clamp(1, 99)
             }
@@ -756,7 +810,7 @@ impl Hub {
             if event.keystroke.key == "escape" {
                 if self.exit == Exit::Confirm {
                     self.exit = Exit::Running;
-                } else if !matches!(self.updates, Updates::Installing) {
+                } else if !matches!(self.updates, Updates::Installing(_)) {
                     self.update_dialog.close();
                 }
                 cx.notify();

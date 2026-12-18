@@ -15,7 +15,11 @@ fn swatches(cx: &Context<Hub>, selected: u32, key: Option<Key>) -> Div {
             .size_6()
             .p(px(2.))
             .border_1()
-            .border_color(rgb(if color == selected { INK } else { BUTTON }))
+            .border_color(rgb(if color == selected {
+                theme().ink
+            } else {
+                theme().button
+            }))
             .child(div().size_full().rounded_full().bg(rgb(color)))
     }))
 }
@@ -48,13 +52,13 @@ fn marker(x: f32, y: f32, color: u32) -> Div {
         .size(px(16.))
         .rounded_full()
         .border_1()
-        .border_color(rgb(BG))
+        .border_color(rgb(theme().bg))
         .child(
             div()
                 .size_full()
                 .rounded_full()
                 .border_2()
-                .border_color(rgb(INK))
+                .border_color(rgb(theme().ink))
                 .bg(rgb(color)),
         )
 }
@@ -89,7 +93,11 @@ fn picker_tracks(picker: &Picker, height: f32, cx: &Context<Hub>) -> [Div; 2] {
     let square = div()
         .relative()
         .h(px(height))
-        .bg(gradient(90., stop(rgb(INK), 0.), stop(rgb(hue), 1.)))
+        .bg(gradient(
+            90.,
+            stop(rgb(theme().ink), 0.),
+            stop(rgb(hue), 1.),
+        ))
         .child(
             div()
                 .size_full()
@@ -124,7 +132,11 @@ fn hex_input(edit: &Edit, color: u32, cx: &Context<Hub>) -> Stateful<Div> {
     )
     .min_w(px(112.))
     .border_1()
-    .border_color(rgb(if edit.hex().is_some() { accent() } else { RED }))
+    .border_color(rgb(if edit.hex().is_some() {
+        accent()
+    } else {
+        theme().red
+    }))
 }
 
 fn color_preview(color: u32) -> Div {
@@ -134,7 +146,7 @@ fn color_preview(color: u32) -> Div {
         .rounded_md()
         .bg(rgb(color))
         .border_1()
-        .border_color(rgb(BUTTON))
+        .border_color(rgb(theme().button))
 }
 
 fn card(id: &'static str, width: f32) -> Stateful<Div> {
@@ -142,9 +154,9 @@ fn card(id: &'static str, width: f32) -> Stateful<Div> {
         .id(id)
         .occlude()
         .w(px(width))
-        .bg(rgb(0x282828))
+        .bg(rgb(theme().hover))
         .border_1()
-        .border_color(rgb(0x555555))
+        .border_color(rgb(theme().border))
         .shadow_lg()
 }
 
@@ -223,11 +235,11 @@ pub(super) fn gradient_editor(
                 .gap_2()
                 .border_1()
                 .border_color(rgb(if endpoint.hex().is_none() {
-                    RED
+                    theme().red
                 } else if selected {
                     accent()
                 } else {
-                    BUTTON
+                    theme().button
                 }))
                 .child(div().size_4().rounded_sm().bg(rgb(color)))
                 .child(text)
@@ -240,7 +252,7 @@ pub(super) fn gradient_editor(
         .rounded_sm()
         .overflow_hidden()
         .border_1()
-        .border_color(rgb(BUTTON))
+        .border_color(rgb(theme().button))
         .children(
             draft
                 .colors(colors[0], colors[1])

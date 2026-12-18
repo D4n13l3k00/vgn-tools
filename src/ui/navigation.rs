@@ -65,7 +65,7 @@ impl Page {
 }
 impl Hub {
     pub(super) fn ensure_page(&mut self) {
-        if self.page == Page::App {
+        if self.page == Page::App || (self.page == Page::Battery && self.power.has_battery) {
             return;
         }
         let Some(state) = self.state.as_ref() else {
@@ -88,7 +88,7 @@ impl Hub {
 
     pub(super) fn has_page(&self, page: Page) -> bool {
         page == Page::App
-            || (page == Page::Battery && self.state.is_some() && self.power.has_battery)
+            || (page == Page::Battery && self.power.has_battery)
             || self
                 .state
                 .as_ref()

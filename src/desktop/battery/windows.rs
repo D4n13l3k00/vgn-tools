@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use directories::ProjectDirs;
 use std::{fs, os::windows::ffi::OsStrExt, sync::Mutex};
 use windows_registry::{CURRENT_USER, Type};
 
@@ -16,12 +15,10 @@ pub(super) fn register() -> Result<()> {
         return Ok(());
     }
 
-    let dirs = ProjectDirs::from("", "", "vgn-tools")
-        .context(t!("Нет каталога данных", "No data directory found"))?;
-    let dir = dirs.data_local_dir();
+    let dir = crate::storage::directory()?;
     let icon = dir.join("notification-logo.png");
     if !fs::read(&icon).is_ok_and(|bytes| bytes == LOGO) {
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(&dir)?;
         // Replace the file without truncating the logo while the shell may be reading it.
         let tmp = icon.with_extension(format!("{}.tmp", std::process::id()));
         let result = fs::write(&tmp, LOGO).and_then(|()| fs::rename(&tmp, &icon));

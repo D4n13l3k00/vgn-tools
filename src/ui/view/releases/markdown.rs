@@ -26,7 +26,7 @@ impl Block {
 
     fn view(self, index: usize) -> Div {
         if self.rule {
-            return div().h(px(1.)).bg(rgb(BUTTON)).flex_shrink_0();
+            return div().h(px(1.)).bg(rgb(theme().button)).flex_shrink_0();
         }
         let block = div()
             .flex_shrink_0()
@@ -38,10 +38,10 @@ impl Block {
                 d.border_l_2()
                     .border_color(rgb(accent()))
                     .pl_3()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme().muted))
             })
             .when(self.code, |d| {
-                d.bg(rgb(BG))
+                d.bg(rgb(theme().bg))
                     .rounded_md()
                     .p_2()
                     .font_family(if cfg!(windows) {
@@ -149,7 +149,7 @@ fn parse(markdown: &str) -> Vec<Block> {
             Event::Code(code) => block.push(
                 &code,
                 HighlightStyle {
-                    background_color: Some(rgb(BUTTON).into()),
+                    background_color: Some(rgb(theme().button).into()),
                     ..style
                 },
             ),
@@ -182,7 +182,7 @@ pub(super) fn render(body: &str) -> Div {
         viewport: column()
             .id("release-notes")
             .max_h(px(345.))
-            .bg(rgb(SIDE))
+            .bg(rgb(theme().side))
             .rounded_md(),
         body: column()
             .p(px(GUTTER))

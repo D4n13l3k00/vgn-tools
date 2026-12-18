@@ -15,6 +15,10 @@ macro_rules! stroke {
 
 const ICONS: &[(&str, &str)] = &[
     (
+        "wordmark",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="130" height="40" viewBox="0 0 130 40"><path fill="white" d="M0 0h9l11 22L31 0h9L20 40zM80 0H64A24 24 0 0 0 40 24v16h40V16H64v8h8v8H48v-8A16 16 0 0 1 64 8h16zM90 0h10l22 28V0h8v40h-10L98 12v28h-8z"/></svg>"#,
+    ),
+    (
         "vgn-mark",
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><path d="M56 68h32l56 112-16 32zm112 0h32l-48 96-16-32z" fill="white"/></svg>"#,
     ),
@@ -91,7 +95,8 @@ impl AssetSource for Icons {
         Ok(ICONS
             .iter()
             .find(|(name, _)| *name == path)
-            .map(|(_, svg)| Cow::Borrowed(svg.as_bytes())))
+            .map(|(_, svg)| Cow::Borrowed(svg.as_bytes()))
+            .or_else(|| super::art::load(path).map(Cow::Borrowed)))
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {

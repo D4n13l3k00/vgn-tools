@@ -1,20 +1,6 @@
 use super::*;
-use gpui::{
-    Image, ImageFormat, Interpolate, MouseButton, Rgba, Role, SpringAnimation, SpringConfig, img,
-    relative,
-};
-use std::{
-    cell::Cell,
-    rc::Rc,
-    sync::{Arc, LazyLock},
-};
-
-static WORDMARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        include_bytes!("../../../assets/wordmark.png").to_vec(),
-    ))
-});
+use gpui::{Interpolate, MouseButton, Rgba, Role, SpringAnimation, SpringConfig, relative};
+use std::{cell::Cell, rc::Rc};
 
 pub(super) fn brand() -> Div {
     row()
@@ -22,16 +8,22 @@ pub(super) fn brand() -> Div {
             div()
                 .size(px(28.))
                 .rounded_full()
-                .bg(rgb(accent()))
+                .bg(rgb(settings::accent()))
                 .child(gpui::svg().path("vgn-mark").size_full().text_color(rgb(0))),
         )
-        .child(img(WORDMARK.clone()).w(px(65.)).h(px(20.)))
+        .child(
+            gpui::svg()
+                .path("wordmark")
+                .w(px(65.))
+                .h(px(20.))
+                .text_color(rgb(theme().ink)),
+        )
         .child(
             div()
                 .mt(px(1.))
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme().muted))
                 .child("TOOLS"),
         )
 }
@@ -50,14 +42,17 @@ pub(super) fn menu_icon(page: Page, active: bool) -> gpui::Svg {
     };
     gpui::svg()
         .path(name)
-        .text_color(rgb(if active { accent() } else { INK }))
+        .text_color(rgb(if active { accent() } else { theme().ink }))
         .size_5()
         .flex_shrink_0()
 }
 
 impl Hub {
     pub(super) fn refresh_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        let icon = gpui::svg().path("refresh").size_5().text_color(rgb(INK));
+        let icon = gpui::svg()
+            .path("refresh")
+            .size_5()
+            .text_color(rgb(theme().ink));
         let icon = if self.refresh_click != 0 {
             icon.with_animation(
                 ("refresh-click", self.refresh_click),
@@ -78,7 +73,7 @@ impl Hub {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(HEADER))
+            .bg(rgb(theme().header))
             .child(icon)
     }
 }
@@ -111,7 +106,7 @@ pub(super) fn toggle(
                 thumb
                     .ml(px((18. - stretch) * t))
                     .w(px(18. + stretch))
-                    .bg(Rgba::interpolate(rgb(INK), rgb(BG), t))
+                    .bg(Rgba::interpolate(rgb(theme().ink), rgb(theme().bg), t))
             },
         ))
 }
@@ -134,8 +129,8 @@ pub(super) fn rates(s: &Setting, cx: &Context<Hub>) -> Div {
             .flex_1()
             .min_w(px(70.))
             .px_1()
-            .bg(rgb(PANEL))
-            .text_color(rgb(if active { accent() } else { INK }))
+            .bg(rgb(theme().panel))
+            .text_color(rgb(if active { accent() } else { theme().ink }))
             .child(
                 div().relative().w_full().h(px(8. + i as f32 * 6.)).child(
                     div()
@@ -143,7 +138,7 @@ pub(super) fn rates(s: &Setting, cx: &Context<Hub>) -> Div {
                         .bottom_0()
                         .w_full()
                         .rounded_sm()
-                        .bg(rgb(0x484848))
+                        .bg(rgb(theme().track))
                         .child(
                             div()
                                 .absolute()
@@ -182,10 +177,10 @@ impl Render for LevelLabel {
         div()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BUTTON))
-            .bg(rgb(PANEL))
+            .border_color(rgb(theme().button))
+            .bg(rgb(theme().panel))
             .text_sm()
-            .text_color(rgb(INK))
+            .text_color(rgb(theme().ink))
             .px_3()
             .py_2()
             .child(self.0.clone())
@@ -205,14 +200,14 @@ fn order_button(
         .tab_index(0)
         .focus_visible(|d| d.border_color(rgb(accent())))
         .border_1()
-        .border_color(rgb(BUTTON))
+        .border_color(rgb(theme().button))
         .tooltip(move |_, cx| cx.new(|_| LevelLabel(label.into())).into())
         .flex()
         .items_center()
         .justify_center()
         .size_8()
         .p_0()
-        .child(gpui::svg().path(icon).size_5().text_color(rgb(INK)))
+        .child(gpui::svg().path(icon).size_5().text_color(rgb(theme().ink)))
 }
 
 impl Hub {
@@ -252,7 +247,7 @@ impl Hub {
                     .relative()
                     .h(px(5.))
                     .rounded_full()
-                    .bg(rgb(0x464646))
+                    .bg(rgb(theme().track))
                     .child(
                         div()
                             .absolute()
@@ -279,11 +274,11 @@ impl Hub {
                             .ml(px(-7.))
                             .size(px(15.))
                             .rounded_full()
-                            .bg(rgb(if dragging { accent() } else { INK }))
+                            .bg(rgb(if dragging { accent() } else { theme().ink }))
                             .border_2()
                             .border_color(rgb(accent()))
                             .group_hover("dpi-slider", |d| {
-                                d.border_color(rgb(mix(accent(), INK, 24)))
+                                d.border_color(rgb(mix(accent(), theme().ink, 24)))
                             }),
                     ),
             );
@@ -347,7 +342,7 @@ impl Hub {
                 .h(px(LEVEL_HEIGHT))
                 .px_2()
                 .border_1()
-                .border_color(rgb(0x393939))
+                .border_color(rgb(theme().border))
                 .when(draggable, |item| {
                     item.aria_description(t!("Перетащите для перемещения", "Drag to move"))
                         .child(
@@ -355,7 +350,7 @@ impl Hub {
                                 .path("grip")
                                 .size_4()
                                 .mx(px(-4.))
-                                .text_color(rgb(MUTED)),
+                                .text_color(rgb(theme().muted)),
                         )
                 })
                 .child(div().size_3().flex_shrink_0().rounded_full().bg(rgb(color)))
@@ -379,7 +374,7 @@ impl Hub {
                     })
                     .drag_over::<LevelDrag>(|d, _, _, _| {
                         d.border_color(rgb(accent()))
-                            .bg(rgb(mix(PANEL, accent(), 19)))
+                            .bg(rgb(mix(theme().panel, accent(), 19)))
                     })
                     .on_drop(cx.listener(move |hub, drag: &LevelDrag, _, cx| {
                         if let Err(e) = hub.handle(Action::MoveLevel(drag.0, i), cx) {
@@ -402,11 +397,11 @@ impl Hub {
                     let t = t.clamp(0., 1.);
                     level
                         .bg(Rgba::interpolate(
-                            rgb(0x2a2a2a),
-                            rgb(mix(PANEL, accent(), 11)),
+                            rgb(theme().hover),
+                            rgb(mix(theme().panel, accent(), 11)),
                             t,
                         ))
-                        .text_color(Rgba::interpolate(rgb(INK), rgb(accent()), t))
+                        .text_color(Rgba::interpolate(rgb(theme().ink), rgb(accent()), t))
                 },
             ));
         }
@@ -598,7 +593,7 @@ impl Hub {
         let mut settings = panel().flex_1().min_w_0().child(header).child(axes);
         if let Some(color) = state.setting(Key::Color(i)) {
             settings = settings
-                .child(div().h(px(1.)).bg(rgb(BUTTON)))
+                .child(div().h(px(1.)).bg(rgb(theme().button)))
                 .child(self.field(color, cx));
         }
         row().items_start().gap_3().child(levels).child(settings)
