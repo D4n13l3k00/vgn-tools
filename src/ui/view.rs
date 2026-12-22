@@ -154,6 +154,28 @@ fn button(
     control(cx, id, primary, action).child(text.into())
 }
 
+fn optional_button(
+    cx: &Context<Hub>,
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    action: Option<Action>,
+) -> Stateful<Div> {
+    match action {
+        Some(action) => button(cx, id, text, false, action),
+        None => div()
+            .id(id.into())
+            .rounded_md()
+            .bg(rgb(theme().button))
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .px_3()
+            .py_2()
+            .flex_shrink_0()
+            .opacity(0.45)
+            .child(text.into()),
+    }
+}
+
 fn label(key: Key) -> SharedString {
     if key == APP_ACCENT {
         return t!("Акцентный цвет", "Accent color").into();
@@ -281,6 +303,8 @@ impl Hub {
             return controls::rates(s, cx);
         }
         let caption = match key {
+            settings::DPI_LIMIT => t!("Максимальный DPI", "Maximum DPI").into(),
+            settings::DPI_STEP => t!("Шаг кнопок − и +", "Button step (− / +)").into(),
             osd::OPACITY => t!("Весь индикатор", "Entire indicator").into(),
             osd::BACKGROUND => t!("Фон", "Background").into(),
             osd::DURATION => t!("Длительность", "Duration").into(),
@@ -313,6 +337,13 @@ impl Hub {
         } else {
             row().child(caption)
         };
+        if let Some(hint) = controls::sensor_hint(key) {
+            name = row().child(
+                name.id(format!("hint-{key:?}"))
+                    .child(note("?"))
+                    .tooltip(move |_, cx| cx.new(|_| controls::LevelLabel(hint.into())).into()),
+            );
+        }
         let editing = self.edit.as_ref().filter(|e| e.key == key);
         let mut controls = row().flex_wrap();
         let small = s.step > 0
@@ -357,20 +388,21 @@ impl Hub {
             let text = editing
                 .map(|e| format!("{}│", e.input))
                 .unwrap_or_else(|| value(key, selected));
-            let prev = if s.choices.is_empty() {
-                Action::Step(key, -s.step)
-            } else {
-                Action::Choose(
-                    key,
-                    s.choices
-                        .iter()
-                        .copied()
-                        .filter(|&v| v < selected)
-                        .max()
-                        .unwrap_or(selected),
-                )
+            let (min, max) = self.settings.limits(s);
+            let current = editing
+                .and_then(|e| e.input.parse().ok())
+                .unwrap_or(selected);
+            let step = |up| {
+                self.settings
+                    .adjacent(s, current, up)
+                    .map(|v| Action::Choose(key, v))
             };
-            controls = controls.child(button(cx, format!("minus{key:?}"), "−", false, prev));
+            controls = controls.child(optional_button(
+                cx,
+                format!("minus{key:?}"),
+                "−",
+                step(false),
+            ));
             let input = control(
                 cx,
                 format!("edit{key:?}"),
@@ -388,20 +420,20 @@ impl Hub {
                 }
                 _ => input.child(text),
             });
-            let next = if s.choices.is_empty() {
-                Action::Step(key, s.step)
-            } else {
-                Action::Choose(
-                    key,
-                    s.choices
-                        .iter()
-                        .copied()
-                        .filter(|&v| v > selected)
-                        .min()
-                        .unwrap_or(selected),
-                )
-            };
-            controls = controls.child(button(cx, format!("plus{key:?}"), "+", false, next));
+            controls = controls.child(optional_button(cx, format!("plus{key:?}"), "+", step(true)));
+            if editing.is_none()
+                && self.page == Page::App
+                && let Some(default) = Settings::reset_value(key)
+                && selected != default
+            {
+                controls = controls.child(button(
+                    cx,
+                    format!("reset{key:?}"),
+                    t!("Сбросить", "Reset"),
+                    false,
+                    Action::Choose(key, default),
+                ));
+            }
             if editing.is_some() && self.drag.is_none() {
                 controls = controls
                     .child(button(
@@ -418,10 +450,12 @@ impl Hub {
                         false,
                         Action::Cancel,
                     ));
-                let hint = if !s.choices.is_empty() {
-                    format!("{:?}", s.choices)
+                let hint = if s.choices.is_empty() {
+                    tf!("{}–{}, шаг {}", "{}–{}, step {}", min, max, s.step)
+                } else if matches!(key, Key::DpiX(_) | Key::DpiY(_)) {
+                    format!("{min}–{max}")
                 } else {
-                    tf!("{}–{}, шаг {}", "{}–{}, step {}", s.min, s.max, s.step)
+                    format!("{:?}", s.choices)
                 };
                 name = name.child(note(hint));
             }

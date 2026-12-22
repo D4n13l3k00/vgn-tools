@@ -189,12 +189,66 @@ pub(super) fn rates(s: &Setting, cx: &Context<Hub>) -> Div {
             .child(value(Key::Rate, hz)),
         );
     }
-    column().gap_1().child(title(label(Key::Rate))).child(bars)
+    column()
+        .gap_1()
+        .child(
+            row()
+                .id("rate-hint")
+                .child(title(label(Key::Rate)))
+                .child(note("?"))
+                .tooltip(|_, cx| {
+                    cx.new(|_| LevelLabel(sensor_hint(Key::Rate).unwrap().into()))
+                        .into()
+                }),
+        )
+        .child(bars)
 }
 
 struct LevelDrag(u8);
 
-struct LevelLabel(SharedString);
+pub(super) struct LevelLabel(pub(super) SharedString);
+
+pub(super) fn sensor_hint(key: Key) -> Option<&'static str> {
+    Some(match key {
+        Key::Lod => t!(
+            "На какой высоте мышь перестаёт отслеживать движение.",
+            "How far you can lift the mouse before tracking stops."
+        ),
+        Key::MotionSync => t!(
+            "Синхронизирует показания сенсора с опросом мыши.",
+            "Aligns sensor readings with mouse polling."
+        ),
+        Key::Ripple => t!(
+            "Уменьшает дрожание курсора на высоких DPI.",
+            "Reduces cursor jitter at high DPI."
+        ),
+        Key::AngleSnap => t!(
+            "Сглаживает отклонения от прямой при движении мыши.",
+            "Straightens small deviations when moving in a line."
+        ),
+        Key::Debounce => t!(
+            "Отсекает повторные сигналы после клика. При двойных срабатываниях увеличьте время.",
+            "Filters repeated signals after a click. Increase if clicks register twice."
+        ),
+        Key::Sleep => t!(
+            "Через сколько времени без движения мышь засыпает.",
+            "How long the mouse stays idle before sleeping."
+        ),
+        Key::Rotation => t!(
+            "Меняет направление движения курсора под угол хвата.",
+            "Rotates cursor movement to match your grip."
+        ),
+        Key::Performance | Key::SensorMode => t!(
+            "Более быстрый отклик может сократить время работы от батареи.",
+            "Faster response may reduce battery life."
+        ),
+        Key::Rate => t!(
+            "Сколько раз в секунду мышь передаёт данные компьютеру.",
+            "How often the mouse reports to the computer each second."
+        ),
+        _ => return None,
+    })
+}
 
 impl Render for LevelLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -207,6 +261,7 @@ impl Render for LevelLabel {
             .text_color(rgb(theme().ink))
             .px_3()
             .py_2()
+            .max_w(px(330.))
             .child(self.0.clone())
     }
 }
@@ -237,8 +292,18 @@ fn order_button(
 impl Hub {
     pub(super) fn slider(&self, s: &Setting, cx: &Context<Self>) -> Div {
         let key = s.key;
-        let (min, max) = dpi::limits(s);
+        let (min, max) = self.settings.limits(s);
         let mut group = column().gap_1().child(self.field(s, cx));
+        if s.value > max && matches!(key, Key::DpiX(_) | Key::DpiY(_)) {
+            group = group.child(
+                note(tf!(
+                    "На мыши {} DPI, лимит — {max}.",
+                    "Mouse: {} DPI. Limit: {max}.",
+                    s.value
+                ))
+                .text_color(rgb(theme().red)),
+            );
+        }
         if max == min {
             return group;
         }
@@ -520,37 +585,32 @@ impl Hub {
         if let Some(n) = count {
             let add = n.accepts(n.value + 1);
             let remove = n.accepts(n.value - 1) && active.is_none_or(|a| a.value < n.value - 1);
-            let mut actions = row();
-            if add {
-                actions = actions.child(
-                    button(
-                        cx,
-                        "add-dpi",
-                        t!("+ Уровень", "+ Level"),
-                        false,
-                        Action::Choose(n.key, n.value + 1),
-                    )
-                    .flex_1()
-                    .px_1()
-                    .text_center(),
+            if n.min < n.max {
+                levels = levels.child(
+                    row()
+                        .child(
+                            optional_button(
+                                cx,
+                                "add-dpi",
+                                t!("+ Уровень", "+ Level"),
+                                add.then_some(Action::Choose(n.key, n.value + 1)),
+                            )
+                            .flex_1()
+                            .px_1()
+                            .text_center(),
+                        )
+                        .child(
+                            optional_button(
+                                cx,
+                                "less-dpi",
+                                format!("− DPI {}", n.value),
+                                remove.then_some(Action::Choose(n.key, n.value - 1)),
+                            )
+                            .flex_1()
+                            .px_1()
+                            .text_center(),
+                        ),
                 );
-            }
-            if remove {
-                actions = actions.child(
-                    button(
-                        cx,
-                        "less-dpi",
-                        format!("− DPI {}", n.value),
-                        false,
-                        Action::Choose(n.key, n.value - 1),
-                    )
-                    .flex_1()
-                    .px_1()
-                    .text_center(),
-                );
-            }
-            if add || remove {
-                levels = levels.child(actions);
             }
         }
         if color::can_gradient(state) {
@@ -615,6 +675,15 @@ impl Hub {
             );
         }
         let mut settings = panel().flex_1().min_w_0().child(header).child(axes);
+        if self.settings.limit_dpi {
+            settings = settings.child(row().child(button(
+                cx,
+                "open-limit",
+                tf!("Лимит: {} DPI", "Limit: {} DPI", self.settings.dpi_limit),
+                false,
+                Action::OpenDpiLimit,
+            )));
+        }
         if let Some(color) = state.setting(Key::Color(i)) {
             settings = settings
                 .child(div().h(px(1.)).bg(rgb(theme().button)))

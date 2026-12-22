@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::{cell::Cell, fs, path::Path};
 
 pub(super) const APP_ACCENT: Key = Key::Extra("Акцентный цвет");
+pub(super) const DPI_LIMIT: Key = Key::Extra("Максимальный DPI");
+pub(super) const DPI_STEP: Key = Key::Extra("Шаг ограничения DPI");
+pub(super) const DEFAULT_LIMIT: i32 = 3200;
+pub(super) const DEFAULT_STEP: i32 = 50;
 pub(super) const DEFAULT_ACCENT: u32 = 0xc0df16;
 
 // GPUI runs all views, including animation callbacks, on the application thread.
@@ -50,6 +54,9 @@ pub(super) struct Settings {
     pub scale: u8,
     pub animations: bool,
     pub dpi_accent: bool,
+    pub limit_dpi: bool,
+    pub dpi_limit: i32,
+    pub dpi_step: i32,
     pub remember_window: bool,
     pub window: Option<geometry::Placement>,
     pub language: crate::i18n::Language,
@@ -72,6 +79,9 @@ impl Default for Settings {
             scale: 100,
             animations: true,
             dpi_accent: false,
+            limit_dpi: false,
+            dpi_limit: DEFAULT_LIMIT,
+            dpi_step: DEFAULT_STEP,
             remember_window: true,
             window: None,
             language: Default::default(),
@@ -87,6 +97,27 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn dpi_limit_setting(&self) -> Setting {
+        Setting::range(DPI_LIMIT, self.dpi_limit, 50, 50_000, 1)
+    }
+
+    pub fn local_setting(&self, key: Key) -> Option<Setting> {
+        match key {
+            DPI_LIMIT => Some(self.dpi_limit_setting()),
+            DPI_STEP => Some(Setting::range(key, self.dpi_step, 1, 1000, 1)),
+            _ => self.osd.setting(key),
+        }
+    }
+
+    pub fn reset_value(key: Key) -> Option<i32> {
+        match key {
+            DPI_LIMIT => Some(DEFAULT_LIMIT),
+            DPI_STEP => Some(DEFAULT_STEP),
+            Key::Extra(_) => osd::Options::default().setting(key).map(|s| s.value),
+            _ => None,
+        }
+    }
+
     fn read(dir: &Path) -> Result<Self> {
         let file = dir.join("settings.json");
         if !file.try_exists()? {
@@ -197,6 +228,26 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_preferences_keep_the_full_dpi_range_until_enabled() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("settings.json"), r#"{"scale":110}"#)?;
+        let mut prefs = Settings::read(dir.path())?;
+        let axis = Setting::range(Key::DpiX(0), 800, 50, 42000, 50);
+        assert_eq!(prefs.limits(&axis), (50, 42000));
+        prefs.limit_dpi = true;
+        assert_eq!(prefs.limits(&axis), (50, 3200));
+        prefs.dpi_limit = 2400;
+        prefs.save(dir.path())?;
+        assert_eq!(Settings::read(dir.path())?.limits(&axis), (50, 2400));
+        prefs.limit_dpi = false;
+        prefs.save(dir.path())?;
+        let saved = Settings::read(dir.path())?;
+        assert_eq!(saved.limits(&axis), (50, 42000));
+        assert_eq!(saved.dpi_limit, 2400);
+        Ok(())
+    }
 
     #[test]
     fn preferences_travel_with_portable_data_but_not_system_startup() -> Result<()> {

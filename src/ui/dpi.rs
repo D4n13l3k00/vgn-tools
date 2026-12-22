@@ -35,25 +35,72 @@ fn setting_changes(state: &State, key: Key, value: i32, split: bool) -> Result<V
     Ok(changes)
 }
 
-pub(super) fn limits(s: &Setting) -> (i32, i32) {
-    if s.choices.is_empty() {
-        (s.min, s.max)
-    } else {
-        (
-            *s.choices.iter().min().unwrap(),
-            *s.choices.iter().max().unwrap(),
-        )
+impl Settings {
+    // Limit the editor, not the values read from the mouse or saved in profiles.
+    pub(super) fn limits(&self, s: &Setting) -> (i32, i32) {
+        let cap = if self.limit_dpi && matches!(s.key, Key::DpiX(_) | Key::DpiY(_)) {
+            self.dpi_limit
+        } else {
+            i32::MAX
+        };
+        if !s.choices.is_empty() {
+            let min = *s.choices.iter().min().unwrap();
+            let max = s.choices.iter().copied().filter(|&v| v <= cap).max();
+            return (min, max.unwrap_or(min));
+        }
+        let max = if cap < s.max {
+            s.min + (cap.max(s.min) - s.min) / s.step * s.step
+        } else {
+            s.max
+        };
+        (s.min, max)
     }
-}
 
-fn at_position(s: &Setting, fraction: f32) -> i32 {
-    let (min, max) = limits(s);
-    let offset = (max - min) as f32 * fraction.clamp(0., 1.);
-    if s.choices.is_empty() {
-        min + ((offset / s.step as f32).round() as i32).min((max - min) / s.step) * s.step
-    } else {
-        let target = min + offset.round() as i32;
-        *s.choices.iter().min_by_key(|v| v.abs_diff(target)).unwrap()
+    pub(super) fn adjacent(&self, s: &Setting, value: i32, up: bool) -> Option<i32> {
+        let (min, max) = self.limits(s);
+        if !s.choices.is_empty() {
+            let allowed = s.choices.iter().copied().filter(|&v| v <= max);
+            return if up {
+                allowed.filter(|&v| v > value).min()
+            } else {
+                allowed.filter(|&v| v < value).max()
+            };
+        }
+        if !up && value > max {
+            return Some(max);
+        }
+        let step = if s.key == settings::DPI_LIMIT {
+            self.dpi_step.clamp(1, 1000)
+        } else {
+            s.step
+        };
+        let next = if up && value < max {
+            value.saturating_add(step).clamp(min, max)
+        } else if !up && value > min {
+            value.saturating_sub(step).clamp(min, max)
+        } else {
+            return None;
+        };
+        if s.step <= 1 {
+            return Some(next);
+        }
+        let remainder = (next - min) % s.step;
+        Some(if remainder != 0 && !up && next < max {
+            next + s.step - remainder
+        } else {
+            next - remainder
+        })
+    }
+
+    fn at_position(&self, s: &Setting, fraction: f32) -> i32 {
+        let (min, max) = self.limits(s);
+        let offset = (max - min) as f32 * fraction.clamp(0., 1.);
+        if s.choices.is_empty() {
+            min + ((offset / s.step as f32).round() as i32).min((max - min) / s.step) * s.step
+        } else {
+            let target = min + offset.round() as i32;
+            *s.choices.iter().min_by_key(|v| v.abs_diff(target)).unwrap()
+        }
     }
 }
 
@@ -216,7 +263,7 @@ impl Hub {
 
 impl Hub {
     pub(super) fn choose(&mut self, key: Key, value: i32, cx: &mut Context<Self>) -> Result<()> {
-        if let Some(s) = self.settings.osd.setting(key) {
+        if let Some(s) = self.settings.local_setting(key) {
             ensure!(
                 s.accepts(value),
                 tf!(
@@ -227,11 +274,24 @@ impl Hub {
                 )
             );
             if s.value != value {
-                self.settings
-                    .change_osd(osd::OptionChange::Value(key, value))?;
+                if key == settings::DPI_LIMIT {
+                    self.settings.update(|s| s.dpi_limit = value)?;
+                } else if key == settings::DPI_STEP {
+                    self.settings.update(|s| s.dpi_step = value)?;
+                } else {
+                    self.settings
+                        .change_osd(osd::OptionChange::Value(key, value))?;
+                }
             }
             self.edit = None;
             return Ok(());
+        }
+        if self.settings.limit_dpi && matches!(key, Key::DpiX(_) | Key::DpiY(_)) {
+            let (_, max) = self.settings.limits(self.setting(key)?);
+            ensure!(
+                value <= max,
+                tf!("Максимум — {max} DPI", "Maximum: {max} DPI")
+            );
         }
         let changes = setting_changes(self.state()?, key, value, self.split_axes)?;
         self.edit = None;
@@ -252,7 +312,9 @@ impl Hub {
         let Ok(s) = self.control_setting(key) else {
             return;
         };
-        let value = at_position(&s, (x - bounds.origin.x) / bounds.size.width);
+        let value = self
+            .settings
+            .at_position(&s, (x - bounds.origin.x) / bounds.size.width);
         if self
             .edit
             .as_ref()
@@ -334,13 +396,61 @@ mod tests {
     #[test]
     fn slider_snaps_to_supported_values() {
         let state = levels();
+        let prefs = Settings::default();
         let s = state.setting(Key::DpiX(1)).unwrap();
         assert_eq!(
-            [-0.1, 0.5, 1.1].map(|x| at_position(s, x)),
+            [-0.1, 0.5, 1.1].map(|x| prefs.at_position(s, x)),
             [50, 21050, 42000]
         );
         let fixed = Setting::choice(Key::DpiX(0), 400, &[400, 800, 1600, 3200]);
-        assert_eq!(at_position(&fixed, 0.5), 1600);
+        assert_eq!(prefs.at_position(&fixed, 0.5), 1600);
+    }
+
+    #[test]
+    fn dpi_limit_respects_both_axes_and_sensor_steps() {
+        let prefs = Settings {
+            limit_dpi: true,
+            dpi_limit: 3225,
+            ..Settings::default()
+        };
+        for key in [Key::DpiX(0), Key::DpiY(1)] {
+            let axis = Setting::range(key, 6400, 50, 42000, 50);
+            assert_eq!(prefs.limits(&axis), (50, 3200));
+            assert_eq!(prefs.at_position(&axis, 1.2), 3200);
+            let fine = Setting::range(key, 800, 1, 50000, 1);
+            assert_eq!(prefs.at_position(&fine, 1.), 3225);
+            let fixed = Setting::choice(key, 400, &[400, 800, 1600, 3300]);
+            assert_eq!(prefs.at_position(&fixed, 1.), 1600);
+            let low = Setting::range(key, 400, 50, 1600, 50);
+            assert_eq!(prefs.at_position(&low, 1.), 1600);
+        }
+        assert_eq!(prefs.at_position(&prefs.dpi_limit_setting(), 1.), 50000);
+    }
+
+    #[test]
+    fn step_buttons_stop_at_limits_and_snap_typed_values() {
+        let mut prefs = Settings {
+            limit_dpi: true,
+            ..Default::default()
+        };
+        let limit = prefs.dpi_limit_setting();
+        assert_eq!(prefs.adjacent(&limit, 3200, true), Some(3250));
+        prefs.dpi_step = 200;
+        assert_eq!(prefs.adjacent(&limit, 3201, false), Some(3001));
+        let axis = Setting::range(Key::DpiY(1), 800, 50, 42000, 50);
+        for (v, up, expected) in [
+            (50, false, None),
+            (3200, true, None),
+            (6400, true, None),
+            (6400, false, Some(3200)),
+            (825, false, Some(800)),
+            (825, true, Some(850)),
+        ] {
+            assert_eq!(prefs.adjacent(&axis, v, up), expected);
+        }
+        let choices = Setting::choice(Key::DpiX(1), 800, &[400, 800, 4000]);
+        assert_eq!(prefs.adjacent(&choices, 800, true), None);
+        assert_eq!(prefs.adjacent(&choices, 4000, false), Some(800));
     }
 
     fn dpi_rows(rows: &[(i32, i32, i32)]) -> State {

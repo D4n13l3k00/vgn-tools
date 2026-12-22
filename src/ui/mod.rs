@@ -48,6 +48,7 @@ enum Action {
     Scale(u8),
     Animations,
     DpiAccent,
+    DpiLimit,
     RememberWindow,
     Favorite(String),
     HistoryDays(u8),
@@ -75,7 +76,7 @@ enum Action {
     Confirm,
     Edit(Key),
     Swatch(u32),
-    Step(Key, i32),
+    OpenDpiLimit,
     SplitAxes(u8, bool),
     LocalLevel(u8),
     SortLevels(bool),
@@ -418,7 +419,7 @@ impl Hub {
 
     fn control_setting(&self, key: Key) -> Result<std::borrow::Cow<'_, Setting>> {
         use std::borrow::Cow;
-        match self.settings.osd.setting(key) {
+        match self.settings.local_setting(key) {
             Some(local) => Ok(Cow::Owned(local)),
             None => self.setting(key).map(Cow::Borrowed),
         }
@@ -542,6 +543,10 @@ impl Hub {
                 self.settings.update(|s| s.dpi_accent = !s.dpi_accent)?;
                 self.show_power(cx);
             }
+            DpiLimit => {
+                self.settings.update(|s| s.limit_dpi = !s.limit_dpi)?;
+                self.edit = None;
+            }
             RememberWindow => self.settings.update(|s| {
                 s.remember_window = !s.remember_window;
                 if !s.remember_window {
@@ -652,16 +657,9 @@ impl Hub {
                     edit.set_color(rgb);
                 }
             }
-            Step(key, delta) => {
-                let s = self.control_setting(key)?;
-                let value = self
-                    .edit
-                    .as_ref()
-                    .filter(|e| e.key == key)
-                    .and_then(|e| e.input.parse().ok())
-                    .unwrap_or(s.value);
-                let next = value.saturating_add(delta).clamp(s.min, s.max);
-                self.choose(key, next, cx)?;
+            OpenDpiLimit => {
+                self.settings_tab = navigation::SettingsTab::Interface;
+                self.handle(Page(navigation::Page::App), cx)?;
             }
             SortLevels(descending) => self.sort_levels(descending, cx)?,
             MoveLevel(from, to) => self.move_level(from, to, cx)?,
@@ -817,7 +815,10 @@ impl Hub {
             }
             return;
         }
-        if event.is_held || self.busy {
+        if self.busy
+            || (event.is_held
+                && (self.edit.is_none() || !matches!(event.keystroke.key.as_str(), "up" | "down")))
+        {
             return;
         }
         let stroke = &event.keystroke;
@@ -854,11 +855,35 @@ impl Hub {
                 )))
             }
         } else if let Some(edit) = self.edit.as_mut() {
+            self.status.clear();
+            self.error = false;
             if key == "enter" {
                 self.accept(cx)
+            } else if edit.picker.is_none() && matches!(key, "up" | "down") {
+                let field = edit.key;
+                let input = edit.input.parse().ok();
+                if let Ok(s) = self.control_setting(field)
+                    && let Some(next) =
+                        self.settings
+                            .adjacent(&s, input.unwrap_or(s.value), key == "up")
+                {
+                    let edit = self.edit.as_mut().unwrap();
+                    edit.input = next.to_string();
+                    edit.replace = true;
+                }
+                Ok(())
             } else {
                 let color = edit.picker.is_some();
-                if color && stroke.modifiers.control && key == "v" {
+                if !color && stroke.modifiers.control && key == "c" {
+                    cx.write_to_clipboard(ClipboardItem::new_string(edit.input.clone()));
+                } else if !color && stroke.modifiers.control && key == "v" {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                        && let Ok(value) = text.trim().parse::<i32>()
+                    {
+                        edit.input = value.to_string();
+                        edit.replace = true;
+                    }
+                } else if color && stroke.modifiers.control && key == "v" {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                         let text = text.trim().trim_start_matches('#');
                         if text.len() == 6 && text.bytes().all(|b| b.is_ascii_hexdigit()) {

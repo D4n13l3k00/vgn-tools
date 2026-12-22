@@ -620,6 +620,34 @@ impl Hub {
                         )))
                     }),
             )
+            .child(
+                panel()
+                    .child(
+                        row()
+                            .child(t!(
+                                "Ограничить DPI в разделе «Чувствительность»",
+                                "Limit DPI in Sensitivity"
+                            ))
+                            .child(space())
+                            .child(controls::toggle(
+                                cx,
+                                "dpi-limit",
+                                self.settings.limit_dpi,
+                                Action::DpiLimit,
+                            )),
+                    )
+                    .when(self.settings.limit_dpi, |p| {
+                        p.child(self.slider(&self.settings.dpi_limit_setting(), cx))
+                            .child(self.field(
+                                &self.settings.local_setting(settings::DPI_STEP).unwrap(),
+                                cx,
+                            ))
+                            .child(note(t!(
+                                "Уровни, записанные в мышь, не изменятся.",
+                                "DPI levels saved on the mouse won’t change."
+                            )))
+                    }),
+            )
             .child(self.language_preferences(cx))
     }
 
